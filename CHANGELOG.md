@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.12
+
+- **Nuova Segmentazione Multi-Picco (Valli di Recupero)**:
+  - Sostituita la separazione rigida tramite zeri con un algoritmo a **valli di recupero**: uno sprint termina quando la potenza scende sotto il 35% del picco corrente (o ≤ 30 W) e il successivo inizia alla risalita dalla valle, rilevando con precisione tutti gli sprint ripetuti anche quando tra uno scatto e l'altro la potenza non scende a `0 W`.
+
 ## 1.6.11
 
 - **Affidabilità Connessione ANT+ tra Sessioni**:
