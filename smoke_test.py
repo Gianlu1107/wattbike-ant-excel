@@ -71,6 +71,19 @@ def main() -> None:
     assert mp.peaks[1].power_peak == 400 and mp.peaks[1].decay_power_w == 100.0
     assert mp.peaks[1].decay_power_pct == 20.0
 
+    # Test multi-picco SENZA zeri (separazione tramite valle di recupero)
+    no_zero_sprints = [
+        {"elapsed_s": 0.0, "source": "ant+", "instantaneous_power_w": 100, "cadence_rpm": 70},
+        {"elapsed_s": 1.0, "source": "ant+", "instantaneous_power_w": 1200, "cadence_rpm": 130},
+        {"elapsed_s": 2.0, "source": "ant+", "instantaneous_power_w": 200, "cadence_rpm": 80},
+        {"elapsed_s": 3.0, "source": "ant+", "instantaneous_power_w": 1050, "cadence_rpm": 125},
+        {"elapsed_s": 4.0, "source": "ant+", "instantaneous_power_w": 150, "cadence_rpm": 75},
+    ]
+    mp_nz = analyze_session(no_zero_sprints, mode="multi", athlete_weight_kg=75.0)
+    assert mp_nz.total_peaks == 2
+    assert mp_nz.peaks[0].power_peak == 1200
+    assert mp_nz.peaks[1].power_peak == 1050
+
     # BLE CPS Wattbike (da sessione reale): stessi campi ANT-like
     ble = parse_cycling_power_measurement(bytes.fromhex("094f560059720a520018006e000b0300"))
     assert ble["instantaneous_power_w"] == 86

@@ -362,42 +362,61 @@ def analyze_multi_peak(
     if not clean:
         return MultiPeakAnalysis(athlete_weight_kg=athlete_weight_kg)
 
-    # Segmentazione dei picchi tramite la fila di zeri
+    # Segmentazione dei picchi tramite valli di recupero (funziona sia con zeri che senza zeri)
     segments: list[list[dict[str, Any]]] = []
     seg_onsets: list[float] = []
     cur_seg: list[dict[str, Any]] = []
-    consecutive_zeros = 0
-    t_last: float | None = None
-    last_rest_t: float | None = None
+    state = "IDLE"  # IDLE | SPRINT | RECOVERY
+    seg_max_p = 0
+    valley_min_p = 0
+    last_valley_t: float | None = _extract_metric_float(clean[0].get("elapsed_s"))
 
     for r in clean:
         p = _extract_metric_int(r.get("instantaneous_power_w")) or 0
         t_cur = _extract_metric_float(r.get("elapsed_s"))
-        dt_gap = (t_cur - t_last) if (t_cur is not None and t_last is not None) else 0.0
-        t_last = t_cur
 
-        is_rest = p <= 10  # zero o quasi-zero (riposo)
-        if is_rest:
-            if t_cur is not None:
-                last_rest_t = t_cur
-            consecutive_zeros += 1
-            # 2 o più zeri consecutivi oppure gap temporale >= 1.8s segnano la separazione
-            if (consecutive_zeros >= 2 or dt_gap >= 1.8) and cur_seg:
-                max_seg_p = max((_extract_metric_int(x.get("instantaneous_power_w")) or 0) for x in cur_seg)
-                if max_seg_p >= 25:
+        if state == "IDLE":
+            if p >= 40:
+                state = "SPRINT"
+                seg_max_p = p
+                seg_onsets.append(last_valley_t if last_valley_t is not None else (t_cur or 0.0))
+                cur_seg = [r]
+            else:
+                if t_cur is not None:
+                    last_valley_t = t_cur
+
+        elif state == "SPRINT":
+            if p > seg_max_p:
+                seg_max_p = p
+            # Se la potenza scende sotto il 35% del picco corrente (o <= 30 W), siamo in recupero
+            recovery_thresh = max(30.0, seg_max_p * 0.35)
+            if p <= recovery_thresh:
+                if cur_seg and seg_max_p >= 50:
                     segments.append(cur_seg)
                 cur_seg = []
-        else:
-            consecutive_zeros = 0
-            if not cur_seg:
-                # Inizio di un nuovo sprint: registra il timestamp del riposo precedente
-                seg_onsets.append(last_rest_t if last_rest_t is not None else (t_cur or 0.0))
-            cur_seg.append(r)
+                state = "RECOVERY"
+                valley_min_p = p
+                if t_cur is not None:
+                    last_valley_t = t_cur
+            else:
+                cur_seg.append(r)
 
-    if cur_seg:
-        max_seg_p = max((_extract_metric_int(x.get("instantaneous_power_w")) or 0) for x in cur_seg)
-        if max_seg_p >= 25:
-            segments.append(cur_seg)
+        elif state == "RECOVERY":
+            if p <= valley_min_p:
+                valley_min_p = p
+                if t_cur is not None:
+                    last_valley_t = t_cur
+            else:
+                # Riparte un nuovo sprint quando la potenza risale nettamente dalla valle
+                rebound_thresh = max(80.0, valley_min_p * 1.8 + 40.0)
+                if p >= rebound_thresh:
+                    state = "SPRINT"
+                    seg_max_p = p
+                    seg_onsets.append(last_valley_t if last_valley_t is not None else (t_cur or 0.0))
+                    cur_seg = [r]
+
+    if cur_seg and seg_max_p >= 50:
+        segments.append(cur_seg)
 
     # Se non ci sono state file di zeri ma ci sono dati, prendi l'intera sessione come unico segmento
     if not segments:
