@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.6
+
+- **Pulizia Interfaccia Report**:
+  - Rimossi `Tempo al Picco (tx)` e `Inizio Spinta (t0)` dalle card del report Picco Singolo e dalle colonne della tabella Picco Multiplo, mantenendo il `Tempo di Applicazione (t_app)` e tutte le altre metriche chiave.
+
 ## 1.6.5
 
 - **Peso Atleta & Calcolo W/kg**:

@@ -525,15 +525,13 @@ class WattbikeApp(tk.Tk):
 
         self.card_p_peak = self._report_card(cards_frame, "POTENZA DI PICCO (P_peak)", "—", "Massimo istantaneo", 0, 0)
         self.card_w_kg = self._report_card(cards_frame, "POTENZA W/KG", "—", "P_peak / Peso atleta", 0, 1)
-        self.card_tx = self._report_card(cards_frame, "TEMPO AL PICCO (tx)", "—", "Istante temporale del picco", 0, 2)
-        self.card_t_app = self._report_card(cards_frame, "TEMPO DI APPLICAZIONE (t_app)", "—", "Time to Peak (tx - t0)", 0, 3)
-        self.card_t0 = self._report_card(cards_frame, "INIZIO SPINTA (t0)", "—", "Inizio applicazione da zero", 0, 4)
+        self.card_t_app = self._report_card(cards_frame, "TEMPO DI APPLICAZIONE (t_app)", "—", "Time to Peak", 0, 2)
+        self.card_weight_single = self._report_entry_card(cards_frame, "PESO ATLETA", self.var_weight, "Parametro W/kg (modificabile)", 0, 3)
 
-        self.card_weight_single = self._report_entry_card(cards_frame, "PESO ATLETA", self.var_weight, "Parametro W/kg (modificabile)", 1, 0)
-        self.card_cad_peak = self._report_card(cards_frame, "CADENZA AL PICCO", "—", "Cadenza corrispondente a tx", 1, 1)
-        self.card_cad_max = self._report_card(cards_frame, "CADENZA MASSIMA", "—", "Picco di cadenza assoluto", 1, 2)
-        self.card_torque_peak = self._report_card(cards_frame, "COPPIA AL PICCO", "—", "Coppia a tx: P / ω", 1, 3)
-        self.card_torque_max = self._report_card(cards_frame, "COPPIA MASSIMA", "—", "Picco massimo di coppia", 1, 4)
+        self.card_cad_peak = self._report_card(cards_frame, "CADENZA AL PICCO", "—", "Cadenza corrispondente al picco", 1, 0)
+        self.card_cad_max = self._report_card(cards_frame, "CADENZA MASSIMA", "—", "Picco di cadenza assoluto", 1, 1)
+        self.card_torque_peak = self._report_card(cards_frame, "COPPIA AL PICCO", "—", "Coppia al picco: P / ω", 1, 2)
+        self.card_torque_max = self._report_card(cards_frame, "COPPIA MASSIMA", "—", "Picco massimo di coppia", 1, 3)
 
         details_box = ttk.LabelFrame(self.frame_single_report, text=" Dettagli Sessione ", padding=8)
         details_box.pack(fill=tk.X)
@@ -587,8 +585,6 @@ class WattbikeApp(tk.Tk):
 
         cols = (
             "index",
-            "t0",
-            "tx",
             "t_app",
             "p_peak",
             "w_kg",
@@ -604,8 +600,6 @@ class WattbikeApp(tk.Tk):
 
         col_defs = [
             ("index", "#", 45, "center"),
-            ("t0", "t0 (s)", 65, "center"),
-            ("tx", "tx (s)", 65, "center"),
             ("t_app", "t_app (s)", 70, "center"),
             ("p_peak", "Picco (W)", 85, "center"),
             ("w_kg", "W/kg", 65, "center"),
@@ -1304,9 +1298,7 @@ class WattbikeApp(tk.Tk):
             )
             if pk:
                 self.card_p_peak[0].configure(text=f"{pk.power_peak} W")
-                self.card_tx[0].configure(text=f"{pk.t_peak:.3f} s")
                 self.card_t_app[0].configure(text=f"{pk.t_app:.3f} s")
-                self.card_t0[0].configure(text=f"{pk.t0:.3f} s")
                 self.card_cad_peak[0].configure(text=f"{pk.cadence_at_peak or '—'} rpm")
                 self.card_cad_max[0].configure(text=f"{pk.cadence_max or '—'} rpm")
                 self.card_torque_peak[0].configure(text=f"{pk.torque_at_peak or '—'} Nm")
@@ -1390,8 +1382,6 @@ class WattbikeApp(tk.Tk):
                 tk.END,
                 values=(
                     f"#{pk.index}",
-                    f"{pk.t0:.3f}",
-                    f"{pk.t_peak:.3f}",
                     f"{pk.t_app:.3f}",
                     f"{pk.power_peak} W",
                     w_kg_str,
