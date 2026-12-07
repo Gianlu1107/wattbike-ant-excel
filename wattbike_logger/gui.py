@@ -895,7 +895,7 @@ class WattbikeApp(tk.Tk):
         canvas.delete("all")
         w = max(int(canvas.winfo_width()), 40)
         h = max(int(canvas.winfo_height()), 40)
-        left, right, top = 48, 14, 10
+        left, right, top = 48, 24, 10
         bottom = 26 if getattr(canvas, "_show_xlabel", False) else 20
         plot_w = max(w - left - right, 10)
         plot_h = max(h - top - bottom, 10)
@@ -913,6 +913,8 @@ class WattbikeApp(tk.Tk):
             ymin, ymax = min(ys), max(ys)
             if xmax - xmin < 5:
                 xmax = xmin + 5
+            pad_x = (xmax - xmin) * 0.04
+            xmax = xmax + pad_x
             ymin = min(ymin, y_def[0])
             ymax = max(ymax, y_def[1] * 0.25, ymin + 1)
             pad_y = (ymax - ymin) * 0.1
