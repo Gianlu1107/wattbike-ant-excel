@@ -1036,9 +1036,22 @@ class WattbikeApp(tk.Tk):
         self.txt_driver_log.see(tk.END)
         self.txt_driver_log.configure(state=tk.DISABLED)
 
+    def _update_radio_status_label(self) -> None:
+        ble_on = bool(self.var_ble.get()) and self._ble_ready
+        if self._stick_ready and ble_on:
+            self.lbl_radio_status.configure(text="ANT+: OK  |  BLE: OK")
+        elif self._stick_ready:
+            self.lbl_radio_status.configure(text="ANT+: OK (pronto)")
+        elif ble_on:
+            self.lbl_radio_status.configure(text="BLE: OK (pronto)")
+        else:
+            self.lbl_radio_status.configure(text="Radio: in attesa")
+
     def _update_start_enabled(self) -> None:
         can = self._stick_ready or (bool(self.var_ble.get()) and self._ble_ready)
         self.btn_start.configure(state=tk.NORMAL if (can and not self._busy and not self._recording) else tk.DISABLED)
+        if hasattr(self, "lbl_radio_status"):
+            self._update_radio_status_label()
 
     def _poll_queues(self) -> None:
         try:
@@ -1569,13 +1582,7 @@ class WattbikeApp(tk.Tk):
         accessible = bool(getattr(st, "stick_accessible", False) or st.accessible)
         self._stick_ready = present and accessible
         self._update_start_enabled()
-
-        if self._stick_ready:
-            self.lbl_radio_status.configure(text="ANT+: OK (pronto)")
-        elif self._ble_ready:
-            self.lbl_radio_status.configure(text="BLE: Connesso")
-        else:
-            self.lbl_radio_status.configure(text="Radio: in attesa")
+        self._update_radio_status_label()
 
         if announce:
             if self._ble_ready and not self._stick_ready:
@@ -1654,20 +1661,25 @@ class WattbikeApp(tk.Tk):
             threading.Thread(target=worker, daemon=True, name="ant-poll").start()
 
             self._ble_poll_tick += 1
-            if self._ble_poll_tick % 8 == 1:
+            if not bool(self.var_ble.get()):
+                if self._ble_ready:
+                    self._ble_ready = False
+                    self._update_start_enabled()
+            elif self._ble_poll_tick % 6 == 1:
                 def ble_worker() -> None:
                     try:
                         from .ble_wattbike import bleak_available, discover_wattbikes_sync
 
                         if not bleak_available():
                             return
-                        found = discover_wattbikes_sync(timeout_s=1.2)
+                        found = discover_wattbikes_sync(timeout_s=2.0)
 
                         def apply_ble() -> None:
                             self._ble_ready = bool(found)
                             self._update_start_enabled()
-                            if self._ble_ready and not self._stick_ready:
-                                self.lbl_radio_status.configure(text="BLE: Connesso")
+                            self._update_radio_status_label()
+                            if found and not self._recording and not self.lbl_detected.cget("text"):
+                                self.lbl_detected.configure(text=f"BLE: {found[0].name}")
 
                         self.after(0, apply_ble)
                     except Exception:
