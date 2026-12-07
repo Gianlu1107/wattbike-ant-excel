@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.7
+
+- **Bluetooth LE & Pulizia Sessione**:
+  - Stato radio unificato in barra di stato (`ANT+: OK  |  BLE: OK`, `BLE: OK (pronto)`, `ANT+: OK (pronto)`) e visualizzazione del dispositivo BLE rilevato.
+  - Migliorato il polling di discovery BLE (2.0 s ogni 6 s) e la sincronizzazione con la checkbox Bluetooth LE.
+  - Alla pressione di **Start** vengono azzerati automaticamente i dati, le card e la tabella del test precedente.
+
 ## 1.6.6
 
 - **Pulizia Interfaccia Report**:
