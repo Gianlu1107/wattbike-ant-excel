@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.6.5
+
+- **Peso Atleta & Calcolo W/kg**:
+  - Aggiunta casella modificabile per il peso dell'atleta (kg) sia nella barra di configurazione che nelle schermate di report (Picco Singolo e Picco Multiplo), con persistenza nelle preferenze locali.
+  - Calcolo e visualizzazione in tempo reale del valore **W/kg** con un decimale:
+    - **Picco Singolo**: rapporto tra potenza massima di picco ($P_{\text{peak}}$) e peso atleta.
+    - **Picco Multiplo**: rapporto tra potenza media dei picchi e peso atleta, oltre alla colonna `W/kg` per singolo sprint in tabella.
+  - Esportazione Excel (`.xlsx`) aggiornata con peso atleta e valori W/kg nei fogli `analisi` e `meta`.
+- **Nuova Formula Tenuta & Decadenza (Picco Multiplo)**:
+  - Mostrate entrambe le metriche nelle card di riepilogo e nell'export Excel: **Tenuta \%** ($\frac{\text{Media dei picchi}}{\text{Picco max}} \times 100$) e **Decadenza \%** ($100 - \text{Tenuta \%}$).
+- **Updater macOS**:
+  - Utilizzo di `ditto` al posto di `cp -R` durante l'aggiornamento in-place per preservare correttamente symlink e permessi del bundle `.app`.
+
 ## 1.6.4
 
 - **Fix Analisi Sportiva & Grafici Telemetria**:
