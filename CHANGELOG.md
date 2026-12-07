@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.9
+
+- **Fix Grafici Live**:
+  - Aggiunto padding destro sull'asse temporale (`xmax`) e margine destro del grafico per evitare il taglio dell'etichetta dell'ultimo punto registrato.
+
 ## 1.6.8
 
 - **Indicatori LED ANT+ & BLE**:
