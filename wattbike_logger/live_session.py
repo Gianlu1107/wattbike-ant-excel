@@ -162,30 +162,60 @@ class LiveSession:
         if ble.resolved_device_id and self.found_device_id is None:
             self._notify_device(ble.resolved_device_id, None)
 
+    @staticmethod
+    def _release_ant_usb(*, reset_device: bool = False) -> None:
+        """Rilascia (ed eventualmente resetta) le risorse USB della chiavetta ANT+ (0x0FCF)."""
+        try:
+            import usb.core
+            import usb.util
+
+            devs = usb.core.find(find_all=True, idVendor=0x0FCF)
+            for dev in devs:
+                try:
+                    usb.util.dispose_resources(dev)
+                except Exception:
+                    pass
+                if reset_device:
+                    try:
+                        dev.reset()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
     def open_stick(self) -> None:
         """Inizializza ANT+ (+ BLE opzionale). Blocca finché pronto o errore."""
         self._error = None
         ant_ok = False
         try:
             if self.mode == "scan":
-                try:
-                    self._open_rx_scan()
-                    ant_ok = True
-                except Exception as exc:
-                    self._status(f"RX-scan fallito ({exc}), provo paired...")
-                    SessionRecorder._safe_stop(self._node)
-                    self._node = None
-                    time.sleep(0.4)
+                for attempt in range(2):
+                    try:
+                        self._open_rx_scan()
+                        ant_ok = True
+                        break
+                    except Exception as exc:
+                        err_msg = str(exc) or type(exc).__name__
+                        SessionRecorder._safe_stop(self._node)
+                        self._node = None
+                        if attempt == 0:
+                            self._status(f"RX-scan fallito ({err_msg}), reset USB ANT+ e riprovo...")
+                            self._release_ant_usb(reset_device=True)
+                            time.sleep(0.6)
+                        else:
+                            self._status(f"RX-scan fallito ({err_msg}), provo paired...")
+                            time.sleep(0.4)
             if not ant_ok:
                 self._open_paired()
                 ant_ok = True
         except Exception as exc:
-            self._error = str(exc)
+            err_msg = str(exc) or type(exc).__name__
+            self._error = err_msg
             SessionRecorder._safe_stop(self._node)
             self._node = None
             if not self.use_ble:
                 raise
-            self._status(f"ANT+ non disponibile ({exc}); provo solo Bluetooth...")
+            self._status(f"ANT+ non disponibile ({err_msg}); provo solo Bluetooth...")
 
         try:
             self._start_ble()
@@ -335,6 +365,7 @@ class LiveSession:
         if self._worker and self._worker.is_alive():
             self._worker.join(timeout=2.0)
         self._worker = None
+        self._release_ant_usb(reset_device=False)
         self._status("Fermato")
         return rows
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.11
+
+- **Affidabilità Connessione ANT+ tra Sessioni**:
+  - Aggiunto rilascio pulito delle risorse USB (`usb.util.dispose_resources`) allo **Stop** della sessione per evitare blocchi della chiavetta ANT+ dopo più registrazioni consecutive.
+  - Aggiunto reset USB automatico (`dev.reset()`) e retry su `RX-scan` in `open_stick()` se la chiavetta non risponde al primo tentativo.
+
 ## 1.6.10
 
 - **Pulsante Pulisci Sessione**:
