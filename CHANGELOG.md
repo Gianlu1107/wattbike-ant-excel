@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.8
+
+- **Indicatori LED ANT+ & BLE**:
+  - Sostituita l'etichetta testuale nella barra di stato con due indicatori LED dedicati (`ANT+` e `BLE`) nella toolbar superiore per mostrare a colpo d'occhio lo stato di connessione di ciascun canale.
+
 ## 1.6.7
 
 - **Bluetooth LE & Pulizia Sessione**:

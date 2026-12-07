@@ -316,7 +316,12 @@ class WattbikeApp(tk.Tk):
             style="Toolbar.TButton",
             command=self._on_export_excel,
         )
-        self.btn_export.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_export.pack(side=tk.LEFT, padx=(0, 10))
+
+        radio_lights = tk.Frame(top_bar, bg=_WIN_BG)
+        radio_lights.pack(side=tk.LEFT, padx=(4, 6))
+        self._ant_light, self.lbl_ant_light = self._make_status_light(radio_lights, "ANT+")
+        self._ble_light, self.lbl_ble_light = self._make_status_light(radio_lights, "BLE")
 
         self.btn_drivers = ttk.Button(
             top_bar,
@@ -402,9 +407,6 @@ class WattbikeApp(tk.Tk):
 
         self.lbl_status = tk.Label(status_bar, text="Preparazione radio ANT+ / BLE…", bg=_WIN_BG, fg="#222222", font=_UI_FONT_SMALL)
         self.lbl_status.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
-
-        self.lbl_radio_status = tk.Label(status_bar, text="Radio: in attesa", bg=_WIN_BG, fg="#222222", font=_UI_FONT_SMALL, width=24, anchor=tk.W)
-        self.lbl_radio_status.pack(side=tk.LEFT, padx=6)
 
         self.lbl_stats_status = tk.Label(status_bar, text="Modalità: Picco Singolo", bg=_WIN_BG, fg="#444444", font=_UI_FONT_SMALL, width=24, anchor=tk.E)
         self.lbl_stats_status.pack(side=tk.RIGHT, padx=4)
@@ -1008,6 +1010,22 @@ class WattbikeApp(tk.Tk):
         self._set_status(text)
         self._append_driver_log(text)
 
+    def _make_status_light(self, parent: tk.Misc, label: str) -> tuple[tk.Canvas, tk.Label]:
+        wrap = tk.Frame(parent, bg=_WIN_BG)
+        wrap.pack(side=tk.LEFT, padx=(0, 10))
+        canvas = tk.Canvas(wrap, width=12, height=12, bg=_WIN_BG, highlightthickness=0, bd=0)
+        canvas.pack(side=tk.LEFT, padx=(0, 4))
+        canvas.create_oval(1, 1, 11, 11, fill="#9a9590", outline="#6e6a66", tags=("lamp",))
+        lbl = tk.Label(wrap, text=label, bg=_WIN_BG, fg="#222222", font=_UI_FONT_SMALL)
+        lbl.pack(side=tk.LEFT)
+        return canvas, lbl
+
+    def _set_light(self, canvas: tk.Canvas, on: bool) -> None:
+        if on:
+            canvas.itemconfigure("lamp", fill="#2ecc71", outline="#1e8449")
+        else:
+            canvas.itemconfigure("lamp", fill="#9a9590", outline="#6e6a66")
+
     def _show_driver_log(self, *, clear: bool = False) -> None:
         if clear:
             self.txt_driver_log.configure(state=tk.NORMAL)
@@ -1038,19 +1056,14 @@ class WattbikeApp(tk.Tk):
 
     def _update_radio_status_label(self) -> None:
         ble_on = bool(self.var_ble.get()) and self._ble_ready
-        if self._stick_ready and ble_on:
-            self.lbl_radio_status.configure(text="ANT+: OK  |  BLE: OK")
-        elif self._stick_ready:
-            self.lbl_radio_status.configure(text="ANT+: OK (pronto)")
-        elif ble_on:
-            self.lbl_radio_status.configure(text="BLE: OK (pronto)")
-        else:
-            self.lbl_radio_status.configure(text="Radio: in attesa")
+        if hasattr(self, "_ant_light"):
+            self._set_light(self._ant_light, self._stick_ready)
+            self._set_light(self._ble_light, ble_on)
 
     def _update_start_enabled(self) -> None:
         can = self._stick_ready or (bool(self.var_ble.get()) and self._ble_ready)
         self.btn_start.configure(state=tk.NORMAL if (can and not self._busy and not self._recording) else tk.DISABLED)
-        if hasattr(self, "lbl_radio_status"):
+        if hasattr(self, "_ant_light"):
             self._update_radio_status_label()
 
     def _poll_queues(self) -> None:
@@ -1575,7 +1588,7 @@ class WattbikeApp(tk.Tk):
 
     def _on_device_found(self, device_id: int, type_name: str) -> None:
         self.lbl_detected.configure(text=f"Rilevato: #{device_id} ({type_name})")
-        self.lbl_radio_status.configure(text=f"Device: #{device_id}")
+        self._set_status(f"Device: #{device_id} ({type_name})")
 
     def _apply_driver_status(self, st: Any, *, announce: bool = True) -> None:
         present = bool(getattr(st, "stick_present", False))
