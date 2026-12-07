@@ -1090,6 +1090,59 @@ class WattbikeApp(tk.Tk):
         if getattr(self, "canvas_cad", None) is not None:
             self._draw_series(self.canvas_cad, self._cad_hist, markers=self._cad_peak_markers)
 
+    def _clear_previous_test(self) -> None:
+        """Pulisce i dati e i report del test precedente prima di avviare una nuova sessione."""
+        self._last_rows = []
+        self._last_analysis = None
+
+        if hasattr(self, "lbl_report_title"):
+            self.lbl_report_title.configure(
+                text="Nessun dato analizzato. Registra una sessione o apri un file CSV."
+            )
+
+        # Reset card Picco Singolo
+        for card_attr in (
+            "card_p_peak",
+            "card_w_kg",
+            "card_t_app",
+            "card_cad_peak",
+            "card_cad_max",
+            "card_torque_peak",
+            "card_torque_max",
+        ):
+            card = getattr(self, card_attr, None)
+            if card:
+                card[0].configure(text="—")
+        if hasattr(self, "card_w_kg"):
+            self.card_w_kg[1].configure(text="P_peak / Peso atleta")
+        if hasattr(self, "lbl_single_details"):
+            self.lbl_single_details.configure(text="In attesa di registrazione…")
+
+        # Reset card Picco Multiplo
+        if hasattr(self, "lbl_m_peaks_count"):
+            self.lbl_m_peaks_count[0].configure(text="0")
+        for card_attr in (
+            "lbl_m_max_p",
+            "lbl_m_w_kg",
+            "lbl_m_max_cad",
+            "lbl_m_best_app",
+            "lbl_m_avg_decay_p",
+            "lbl_m_avg_decay_c",
+        ):
+            card = getattr(self, card_attr, None)
+            if card:
+                card[0].configure(text="—")
+        if hasattr(self, "lbl_m_w_kg"):
+            self.lbl_m_w_kg[1].configure(text="Media picchi / Peso atleta")
+        if hasattr(self, "lbl_m_avg_decay_p"):
+            self.lbl_m_avg_decay_p[1].configure(text="Tenuta & Decadenza W")
+        if hasattr(self, "lbl_m_avg_decay_c"):
+            self.lbl_m_avg_decay_c[1].configure(text="Tenuta & Decadenza Cad")
+
+        if hasattr(self, "tree_peaks"):
+            for item in self.tree_peaks.get_children():
+                self.tree_peaks.delete(item)
+
     def _on_start(self) -> None:
         if self._recording or self._busy:
             return
@@ -1113,6 +1166,7 @@ class WattbikeApp(tk.Tk):
         self._pkt_count = 0
         self._power_sum = 0.0
         self._t0 = None
+        self._clear_previous_test()
         self._redraw_plots()
 
         self.lbl_power.configure(text="— W")
