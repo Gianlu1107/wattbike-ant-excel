@@ -104,6 +104,7 @@ class WattbikeApp(tk.Tk):
         self._last_stick_present = False
         self._driver_logging = False
         self._ble_poll_tick = 0
+        self._session_saved = False
 
         self.var_test_mode = tk.StringVar(value=get_test_mode_pref("single"))
         self.var_multi_sort = tk.StringVar(value="cronologico")
@@ -316,7 +317,15 @@ class WattbikeApp(tk.Tk):
             style="Toolbar.TButton",
             command=self._on_export_excel,
         )
-        self.btn_export.pack(side=tk.LEFT, padx=(0, 10))
+        self.btn_export.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_clear = ttk.Button(
+            top_bar,
+            text="Pulisci",
+            style="Toolbar.TButton",
+            command=self._on_clear_session,
+        )
+        self.btn_clear.pack(side=tk.LEFT, padx=(0, 10))
 
         radio_lights = tk.Frame(top_bar, bg=_WIN_BG)
         radio_lights.pack(side=tk.LEFT, padx=(4, 6))
@@ -1065,6 +1074,8 @@ class WattbikeApp(tk.Tk):
     def _update_start_enabled(self) -> None:
         can = self._stick_ready or (bool(self.var_ble.get()) and self._ble_ready)
         self.btn_start.configure(state=tk.NORMAL if (can and not self._busy and not self._recording) else tk.DISABLED)
+        if hasattr(self, "btn_clear"):
+            self.btn_clear.configure(state=tk.NORMAL if (not self._busy and not self._recording) else tk.DISABLED)
         if hasattr(self, "_ant_light"):
             self._update_radio_status_label()
 
@@ -1171,6 +1182,41 @@ class WattbikeApp(tk.Tk):
             for item in self.tree_peaks.get_children():
                 self.tree_peaks.delete(item)
 
+    def _on_clear_session(self) -> None:
+        """Pulisce grafici e dati della sessione corrente (solo a sessione ferma)."""
+        if self._recording or self._busy:
+            return
+
+        has_data = bool(self._last_rows or self._power_hist or self._cad_hist)
+        if has_data and not self._session_saved:
+            ok = messagebox.askyesno(
+                "Pulisci sessione",
+                "I dati della sessione corrente non sono stati salvati (né Excel né CSV).\n"
+                "Sei sicuro di voler pulire i grafici e i risultati?",
+            )
+            if not ok:
+                return
+
+        self._power_hist.clear()
+        self._cad_hist.clear()
+        self._power_peak_markers.clear()
+        self._cad_peak_markers.clear()
+        self._pkt_count = 0
+        self._power_sum = 0.0
+        self._t0 = None
+        self._session_saved = False
+
+        self.lbl_power.configure(text="— W")
+        self.lbl_cadence.configure(text="— rpm")
+        self.lbl_torque.configure(text="— Nm")
+        self.lbl_elapsed.configure(text="00:00")
+        self.lbl_avg.configure(text="—")
+        self.lbl_packets.configure(text="0")
+
+        self._clear_previous_test()
+        self._redraw_plots()
+        self._set_status("Grafici e sessione puliti — pronto.")
+
     def _on_start(self) -> None:
         if self._recording or self._busy:
             return
@@ -1185,7 +1231,9 @@ class WattbikeApp(tk.Tk):
         self._busy = True
         self.btn_start.configure(state=tk.DISABLED)
         self.btn_stop.configure(state=tk.DISABLED)
+        self.btn_clear.configure(state=tk.DISABLED)
         self.ent_device.configure(state=tk.DISABLED)
+        self._session_saved = False
 
         self._power_hist.clear()
         self._cad_hist.clear()
@@ -1307,6 +1355,7 @@ class WattbikeApp(tk.Tk):
         self._last_rows = clean
 
         self._update_analysis(clean)
+        self._session_saved = True
         self.notebook.select(self.tab_report)
         self._prompt_save_session(clean)
 
@@ -1356,6 +1405,7 @@ class WattbikeApp(tk.Tk):
                 else:
                     msg = f"Salvato Excel con Analisi:\n{out.resolve()}"
 
+            self._session_saved = True
             self._set_status(f"Salvate {len(rows)} righe in {out.name}")
             messagebox.showinfo("Salvataggio", msg)
         except Exception as exc:
@@ -1555,6 +1605,7 @@ class WattbikeApp(tk.Tk):
             self.lbl_packets.configure(text=str(len(clean)))
 
         self._update_analysis(clean)
+        self._session_saved = True
         self.notebook.select(self.tab_report)
         if filename:
             self._set_status(f"Aperto {filename} ({len(clean)} righe deduplicate)")
@@ -1577,6 +1628,7 @@ class WattbikeApp(tk.Tk):
         if not path:
             return
         write_csv(Path(path), self._last_rows)
+        self._session_saved = True
         messagebox.showinfo("Salvataggio", f"CSV salvato:\n{path}")
 
     def _on_about(self) -> None:

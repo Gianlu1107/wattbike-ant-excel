@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.10
+
+- **Pulsante Pulisci Sessione**:
+  - Aggiunto il pulsante **Pulisci** nella toolbar superiore (attivo solo a sessione ferma) per azzerare grafici, metriche live e report in vista della sessione successiva.
+  - Se i dati della sessione corrente non sono ancora stati salvati (né in Excel né in CSV), viene mostrata una finestra di conferma prima della pulizia; se già salvati, la pulizia è immediata.
+
 ## 1.6.9
 
 - **Fix Grafici Live**:
