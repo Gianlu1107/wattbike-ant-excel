@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.0
+
+- **Timer Tabata Integrato (Picco Multiplo)**:
+  - Aggiunta barra di configurazione **Timer Tabata** in modalità **Picco Multiplo** con impostazione di `Lavoro (s)`, `Riposo (s)` e `Ripetizioni` (salvate nelle preferenze locali).
+  - Banner live ad alto contrasto durante la registrazione con fase (`LAVORO` / `RIPOSO` / `COMPLETATO`), countdown, contatore round (`Round X / N`), segnale acustico ai cambi fase e **auto-stop** al termine dell'ultima ripetizione.
+  - Segmentazione dei picchi allineata alle finestre temporali di lavoro del Tabata, garantendo corrispondenza 1:1 tra ripetizioni e picchi rilevati.
+
 ## 1.6.12
 
 - **Nuova Segmentazione Multi-Picco (Valli di Recupero)**:

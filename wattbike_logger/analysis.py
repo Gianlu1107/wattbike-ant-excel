@@ -349,74 +349,88 @@ def analyze_single_peak(
 def analyze_multi_peak(
     rows: list[dict[str, Any]],
     athlete_weight_kg: float | None = None,
+    tabata_intervals: list[tuple[float, float]] | None = None,
 ) -> MultiPeakAnalysis:
     """
     Analisi modalità Picco Multiplo:
-    - Riconosce i diversi picchi separati da una fila di zeri (recupero / riposo).
+    - Se tabata_intervals è fornito, segmenta gli sprint sulle finestre temporali di lavoro del Tabata.
+    - Altrimenti riconosce i diversi picchi tramite valli di recupero.
     - Per ogni picco calcola power peak, cadenza corrispondente, cadenza max, tempo di applicazione (t_app > 0).
-    - Calcola la decadenza rispetto allo Sprint 1 (n1):
-      differenza tra picco n1 e ogni picco successivo n2, n3... illustrando il calo nel tempo.
+    - Calcola la decadenza rispetto allo Sprint 1 (n1).
     - Calcola W/kg basato sulla potenza media dei picchi.
     """
     clean = deduplicate_session_rows(rows)
     if not clean:
         return MultiPeakAnalysis(athlete_weight_kg=athlete_weight_kg)
 
-    # Segmentazione dei picchi tramite valli di recupero (funziona sia con zeri che senza zeri)
     segments: list[list[dict[str, Any]]] = []
     seg_onsets: list[float] = []
-    cur_seg: list[dict[str, Any]] = []
-    state = "IDLE"  # IDLE | SPRINT | RECOVERY
-    seg_max_p = 0
-    valley_min_p = 0
-    last_valley_t: float | None = _extract_metric_float(clean[0].get("elapsed_s"))
 
-    for r in clean:
-        p = _extract_metric_int(r.get("instantaneous_power_w")) or 0
-        t_cur = _extract_metric_float(r.get("elapsed_s"))
+    if tabata_intervals:
+        for w_start, w_end in tabata_intervals:
+            seg = [
+                r
+                for r in clean
+                if (t := _extract_metric_float(r.get("elapsed_s"))) is not None
+                and (w_start - 0.35) <= t <= (w_end + 0.35)
+            ]
+            if seg:
+                segments.append(seg)
+                seg_onsets.append(w_start)
+    else:
+        # Segmentazione dei picchi tramite valli di recupero (funziona sia con zeri che senza zeri)
+        cur_seg: list[dict[str, Any]] = []
+        state = "IDLE"  # IDLE | SPRINT | RECOVERY
+        seg_max_p = 0
+        valley_min_p = 0
+        last_valley_t: float | None = _extract_metric_float(clean[0].get("elapsed_s"))
 
-        if state == "IDLE":
-            if p >= 40:
-                state = "SPRINT"
-                seg_max_p = p
-                seg_onsets.append(last_valley_t if last_valley_t is not None else (t_cur or 0.0))
-                cur_seg = [r]
-            else:
-                if t_cur is not None:
-                    last_valley_t = t_cur
+        for r in clean:
+            p = _extract_metric_int(r.get("instantaneous_power_w")) or 0
+            t_cur = _extract_metric_float(r.get("elapsed_s"))
 
-        elif state == "SPRINT":
-            if p > seg_max_p:
-                seg_max_p = p
-            # Se la potenza scende sotto il 35% del picco corrente (o <= 30 W), siamo in recupero
-            recovery_thresh = max(30.0, seg_max_p * 0.35)
-            if p <= recovery_thresh:
-                if cur_seg and seg_max_p >= 50:
-                    segments.append(cur_seg)
-                cur_seg = []
-                state = "RECOVERY"
-                valley_min_p = p
-                if t_cur is not None:
-                    last_valley_t = t_cur
-            else:
-                cur_seg.append(r)
-
-        elif state == "RECOVERY":
-            if p <= valley_min_p:
-                valley_min_p = p
-                if t_cur is not None:
-                    last_valley_t = t_cur
-            else:
-                # Riparte un nuovo sprint quando la potenza risale nettamente dalla valle
-                rebound_thresh = max(80.0, valley_min_p * 1.8 + 40.0)
-                if p >= rebound_thresh:
+            if state == "IDLE":
+                if p >= 40:
                     state = "SPRINT"
                     seg_max_p = p
                     seg_onsets.append(last_valley_t if last_valley_t is not None else (t_cur or 0.0))
                     cur_seg = [r]
+                else:
+                    if t_cur is not None:
+                        last_valley_t = t_cur
 
-    if cur_seg and seg_max_p >= 50:
-        segments.append(cur_seg)
+            elif state == "SPRINT":
+                if p > seg_max_p:
+                    seg_max_p = p
+                # Se la potenza scende sotto il 35% del picco corrente (o <= 30 W), siamo in recupero
+                recovery_thresh = max(30.0, seg_max_p * 0.35)
+                if p <= recovery_thresh:
+                    if cur_seg and seg_max_p >= 50:
+                        segments.append(cur_seg)
+                    cur_seg = []
+                    state = "RECOVERY"
+                    valley_min_p = p
+                    if t_cur is not None:
+                        last_valley_t = t_cur
+                else:
+                    cur_seg.append(r)
+
+            elif state == "RECOVERY":
+                if p <= valley_min_p:
+                    valley_min_p = p
+                    if t_cur is not None:
+                        last_valley_t = t_cur
+                else:
+                    # Riparte un nuovo sprint quando la potenza risale nettamente dalla valle
+                    rebound_thresh = max(80.0, valley_min_p * 1.8 + 40.0)
+                    if p >= rebound_thresh:
+                        state = "SPRINT"
+                        seg_max_p = p
+                        seg_onsets.append(last_valley_t if last_valley_t is not None else (t_cur or 0.0))
+                        cur_seg = [r]
+
+        if cur_seg and seg_max_p >= 50:
+            segments.append(cur_seg)
 
     # Se non ci sono state file di zeri ma ci sono dati, prendi l'intera sessione come unico segmento
     if not segments:
@@ -515,8 +529,13 @@ def analyze_session(
     rows: list[dict[str, Any]],
     mode: Literal["single", "multi"] = "single",
     athlete_weight_kg: float | None = None,
+    tabata_intervals: list[tuple[float, float]] | None = None,
 ) -> SinglePeakAnalysis | MultiPeakAnalysis:
     """Esegue l'analisi appropriata in base alla modalità selezionata."""
     if mode == "multi":
-        return analyze_multi_peak(rows, athlete_weight_kg=athlete_weight_kg)
+        return analyze_multi_peak(
+            rows,
+            athlete_weight_kg=athlete_weight_kg,
+            tabata_intervals=tabata_intervals,
+        )
     return analyze_single_peak(rows, athlete_weight_kg=athlete_weight_kg)

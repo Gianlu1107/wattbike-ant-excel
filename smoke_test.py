@@ -84,6 +84,17 @@ def main() -> None:
     assert mp_nz.peaks[0].power_peak == 1200
     assert mp_nz.peaks[1].power_peak == 1050
 
+    # Test multi-picco con intervalli Tabata
+    mp_tab = analyze_session(
+        no_zero_sprints,
+        mode="multi",
+        athlete_weight_kg=75.0,
+        tabata_intervals=[(0.0, 1.5), (2.5, 4.0)],
+    )
+    assert mp_tab.total_peaks == 2
+    assert mp_tab.peaks[0].power_peak == 1200
+    assert mp_tab.peaks[1].power_peak == 1050
+
     # BLE CPS Wattbike (da sessione reale): stessi campi ANT-like
     ble = parse_cycling_power_measurement(bytes.fromhex("094f560059720a520018006e000b0300"))
     assert ble["instantaneous_power_w"] == 86

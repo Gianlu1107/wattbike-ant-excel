@@ -29,9 +29,11 @@ from .live_session import LiveSession
 from .prefs import (
     get_athlete_weight_pref,
     get_device_id_pref,
+    get_tabata_prefs,
     get_test_mode_pref,
     set_athlete_weight_pref,
     set_device_id_pref,
+    set_tabata_prefs,
     set_test_mode_pref,
 )
 from .recorder import timing_stats
@@ -110,6 +112,16 @@ class WattbikeApp(tk.Tk):
         self.var_multi_sort = tk.StringVar(value="cronologico")
         self.var_weight = tk.StringVar(value=f"{get_athlete_weight_pref(75.0):.1f}")
         self.var_weight.trace_add("write", lambda *_: self._on_weight_changed())
+
+        tab_en, tab_w, tab_r, tab_n = get_tabata_prefs()
+        self.var_tabata_enabled = tk.BooleanVar(value=tab_en)
+        self.var_tabata_work = tk.StringVar(value=str(tab_w))
+        self.var_tabata_rest = tk.StringVar(value=str(tab_r))
+        self.var_tabata_rounds = tk.StringVar(value=str(tab_n))
+        self._tabata_active = False
+        self._tabata_t0: float | None = None
+        self._tabata_intervals: list[tuple[float, float]] | None = None
+        self._tabata_last_phase: str | None = None
 
         self._build_style()
         self._build_menu()
@@ -391,9 +403,37 @@ class WattbikeApp(tk.Tk):
         self.lbl_detected = ttk.Label(opts_box, text="", style="Status.TLabel")
         self.lbl_detected.pack(side=tk.RIGHT, padx=8)
 
+        # 2b. Barra Timer Tabata (visibile in modalità Picco Multiplo)
+        self.tabata_bar = ttk.LabelFrame(self, text=" Timer Tabata Integrato (Picco Multiplo) ", padding=(8, 4))
+        ttk.Checkbutton(
+            self.tabata_bar,
+            text="Usa Timer Tabata",
+            variable=self.var_tabata_enabled,
+            command=self._on_tabata_cfg_changed,
+        ).pack(side=tk.LEFT, padx=(4, 12))
+
+        ttk.Label(self.tabata_bar, text="Lavoro (s):", font=_UI_FONT_BOLD).pack(side=tk.LEFT, padx=(0, 4))
+        self.ent_tab_work = ttk.Entry(self.tabata_bar, textvariable=self.var_tabata_work, width=5)
+        self.ent_tab_work.pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(self.tabata_bar, text="Riposo (s):", font=_UI_FONT_BOLD).pack(side=tk.LEFT, padx=(0, 4))
+        self.ent_tab_rest = ttk.Entry(self.tabata_bar, textvariable=self.var_tabata_rest, width=5)
+        self.ent_tab_rest.pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(self.tabata_bar, text="Ripetizioni:", font=_UI_FONT_BOLD).pack(side=tk.LEFT, padx=(0, 4))
+        self.ent_tab_rounds = ttk.Entry(self.tabata_bar, textvariable=self.var_tabata_rounds, width=5)
+        self.ent_tab_rounds.pack(side=tk.LEFT, padx=(0, 12))
+
+        self.lbl_tabata_total = ttk.Label(self.tabata_bar, text="", style="Status.TLabel")
+        self.lbl_tabata_total.pack(side=tk.LEFT, padx=6)
+
+        for v in (self.var_tabata_work, self.var_tabata_rest, self.var_tabata_rounds):
+            v.trace_add("write", lambda *_: self._on_tabata_cfg_changed())
+
         # 3. Metriche live (6 riquadri beveled incassati ad alto contrasto)
-        metrics_wrap = ttk.Frame(self, padding=(10, 0))
-        metrics_wrap.pack(fill=tk.X)
+        self.metrics_wrap = ttk.Frame(self, padding=(10, 0))
+        self.metrics_wrap.pack(fill=tk.X)
+        metrics_wrap = self.metrics_wrap
 
         self.lbl_power = self._metric_box(metrics_wrap, "POTENZA", "— W", 0)
         self.lbl_cadence = self._metric_box(metrics_wrap, "CADENZA", "— rpm", 1)
@@ -431,6 +471,42 @@ class WattbikeApp(tk.Tk):
 
         self.lbl_countdown = ttk.Label(self.tab_live, text="", style="Big.TLabel", anchor=tk.CENTER)
         self.lbl_countdown.pack(fill=tk.X, pady=(0, 2))
+
+        # Banner live Tabata (nascosto finché non parte una sessione Tabata)
+        self.tabata_live_frame = tk.Frame(
+            self.tab_live,
+            bg=_PANEL_BG,
+            relief=tk.SUNKEN,
+            bd=2,
+            highlightthickness=1,
+            highlightbackground=_CHART_BORDER,
+        )
+        self.lbl_tabata_phase = tk.Label(
+            self.tabata_live_frame,
+            text="LAVORO",
+            bg="#1e8449",
+            fg="#ffffff",
+            font=(_UI_FONT[0], 14, "bold"),
+            width=12,
+            pady=4,
+        )
+        self.lbl_tabata_phase.pack(side=tk.LEFT, padx=8, pady=6)
+        self.lbl_tabata_timer = tk.Label(
+            self.tabata_live_frame,
+            text="00:06",
+            bg=_PANEL_BG,
+            fg="#000000",
+            font=(_UI_FONT[0], 22, "bold"),
+        )
+        self.lbl_tabata_timer.pack(side=tk.LEFT, padx=16, pady=4)
+        self.lbl_tabata_round = tk.Label(
+            self.tabata_live_frame,
+            text="Round 1 / 7",
+            bg=_PANEL_BG,
+            fg="#222222",
+            font=(_UI_FONT[0], 13, "bold"),
+        )
+        self.lbl_tabata_round.pack(side=tk.RIGHT, padx=14, pady=4)
 
         self.plot_frame = ttk.Frame(self.tab_live)
         self.plot_frame.pack(fill=tk.BOTH, expand=True)
@@ -808,6 +884,13 @@ class WattbikeApp(tk.Tk):
                 self.frame_single_report.tkraise()
             else:
                 self.frame_multi_report.tkraise()
+
+        if hasattr(self, "tabata_bar") and hasattr(self, "metrics_wrap"):
+            if mode == "multi":
+                self.tabata_bar.pack(fill=tk.X, padx=10, pady=(0, 6), before=self.metrics_wrap)
+                self._on_tabata_cfg_changed()
+            else:
+                self.tabata_bar.pack_forget()
 
         if self._last_rows:
             self._update_analysis(self._last_rows)
@@ -1320,10 +1403,109 @@ class WattbikeApp(tk.Tk):
         self._busy = False
         self.btn_stop.configure(state=tk.NORMAL)
         self.lbl_countdown.configure(text="")
+        self._start_tabata_timer()
+
+    def _get_tabata_cfg(self) -> tuple[bool, int, int, int]:
+        enabled = bool(self.var_tabata_enabled.get()) and self.var_test_mode.get() == "multi"
+        try:
+            w = max(1, int(self.var_tabata_work.get().strip()))
+        except (ValueError, AttributeError):
+            w = 6
+        try:
+            r = max(1, int(self.var_tabata_rest.get().strip()))
+        except (ValueError, AttributeError):
+            r = 24
+        try:
+            n = max(1, int(self.var_tabata_rounds.get().strip()))
+        except (ValueError, AttributeError):
+            n = 7
+        return enabled, w, r, n
+
+    def _on_tabata_cfg_changed(self) -> None:
+        _, w, r, n = self._get_tabata_cfg()
+        enabled = bool(self.var_tabata_enabled.get())
+        set_tabata_prefs(enabled, w, r, n)
+        total_s = n * w + max(0, n - 1) * r
+        if hasattr(self, "lbl_tabata_total"):
+            self.lbl_tabata_total.configure(
+                text=f"Totale: {total_s // 60:02d}:{total_s % 60:02d} ({n} picchi)"
+            )
+        state = tk.NORMAL if enabled else tk.DISABLED
+        for ent in ("ent_tab_work", "ent_tab_rest", "ent_tab_rounds"):
+            w_ent = getattr(self, ent, None)
+            if w_ent:
+                w_ent.configure(state=state)
+
+    def _start_tabata_timer(self) -> None:
+        enabled, w, r, n = self._get_tabata_cfg()
+        if not enabled:
+            self._tabata_active = False
+            self._tabata_intervals = None
+            return
+
+        self._tabata_active = True
+        self._tabata_t0 = time.monotonic()
+        self._tabata_last_phase = None
+        self._tabata_intervals = [
+            (float(i * (w + r)), float(i * (w + r) + w)) for i in range(n)
+        ]
+        self.tabata_live_frame.pack(fill=tk.X, pady=(0, 4), before=self.plot_frame)
+        self._tick_tabata()
+
+    def _tick_tabata(self) -> None:
+        if not self._tabata_active or not self._recording or self._tabata_t0 is None:
+            return
+
+        _, w, r, n = self._get_tabata_cfg()
+        elapsed = time.monotonic() - self._tabata_t0
+        cycle = w + r
+        total_s = n * w + max(0, n - 1) * r
+
+        if elapsed >= total_s:
+            self.lbl_tabata_phase.configure(text="COMPLETATO", bg="#2c3e50")
+            self.lbl_tabata_timer.configure(text="00:00")
+            self.lbl_tabata_round.configure(text=f"Round {n} / {n}")
+            try:
+                self.bell()
+            except Exception:
+                pass
+            self._tabata_active = False
+            self.after(200, self._on_stop)
+            return
+
+        round_idx = min(n - 1, int(elapsed // cycle))
+        in_cycle = elapsed - round_idx * cycle
+        if in_cycle < w:
+            phase = "WORK"
+            rem = max(0, int(math.ceil(w - in_cycle)))
+            self.lbl_tabata_phase.configure(text="LAVORO", bg="#1e8449")
+        else:
+            phase = "REST"
+            rem = max(0, int(math.ceil(cycle - in_cycle)))
+            self.lbl_tabata_phase.configure(text="RIPOSO", bg="#2874a6")
+
+        self.lbl_tabata_timer.configure(text=f"{rem // 60:02d}:{rem % 60:02d}")
+        self.lbl_tabata_round.configure(text=f"Round {round_idx + 1} / {n}")
+
+        phase_key = f"{round_idx}:{phase}"
+        if phase_key != self._tabata_last_phase:
+            self._tabata_last_phase = phase_key
+            try:
+                self.bell()
+            except Exception:
+                pass
+
+        self.after(200, self._tick_tabata)
+
+    def _stop_tabata_timer(self) -> None:
+        self._tabata_active = False
+        if hasattr(self, "tabata_live_frame"):
+            self.tabata_live_frame.pack_forget()
 
     def _on_stop(self) -> None:
         if not self._recording:
             return
+        self._stop_tabata_timer()
         self._recording = False
         self.btn_stop.configure(state=tk.DISABLED)
         self.lbl_countdown.configure(text="Salvataggio…")
@@ -1417,7 +1599,12 @@ class WattbikeApp(tk.Tk):
         self._last_rows = clean
         mode = self.var_test_mode.get()
         w = self._get_athlete_weight()
-        analysis = analyze_session(clean, mode=mode, athlete_weight_kg=w)
+        analysis = analyze_session(
+            clean,
+            mode=mode,
+            athlete_weight_kg=w,
+            tabata_intervals=self._tabata_intervals if mode == "multi" else None,
+        )
         self._last_analysis = analysis
 
         self._power_peak_markers.clear()

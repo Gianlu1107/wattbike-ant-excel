@@ -71,3 +71,31 @@ def set_athlete_weight_pref(weight: float) -> None:
             save_prefs({"athlete_weight": val})
     except (TypeError, ValueError):
         pass
+
+
+def get_tabata_prefs() -> tuple[bool, int, int, int]:
+    """Restituisce (enabled, work_s, rest_s, rounds) per il timer Tabata."""
+    p = load_prefs()
+    enabled = bool(p.get("tabata_enabled", True))
+    try:
+        work_s = max(1, int(p.get("tabata_work_s", 6)))
+    except (TypeError, ValueError):
+        work_s = 6
+    try:
+        rest_s = max(1, int(p.get("tabata_rest_s", 24)))
+    except (TypeError, ValueError):
+        rest_s = 24
+    try:
+        rounds = max(1, int(p.get("tabata_rounds", 7)))
+    except (TypeError, ValueError):
+        rounds = 7
+    return enabled, work_s, rest_s, rounds
+
+
+def set_tabata_prefs(enabled: bool, work_s: int, rest_s: int, rounds: int) -> None:
+    save_prefs({
+        "tabata_enabled": bool(enabled),
+        "tabata_work_s": max(1, int(work_s)),
+        "tabata_rest_s": max(1, int(rest_s)),
+        "tabata_rounds": max(1, int(rounds)),
+    })
