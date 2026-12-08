@@ -1719,10 +1719,10 @@ class WattbikeApp(tk.Tk):
         path = filedialog.askopenfilename(
             title="Apri file dati Wattbike",
             filetypes=[
-                ("File dati (*.csv; *.xlsx)", "*.csv;*.xlsx"),
-                ("CSV (*.csv)", "*.csv"),
-                ("Excel (*.xlsx)", "*.xlsx"),
-                ("Tutti i file", "*.*"),
+                ("File dati", "*.csv *.xlsx"),
+                ("CSV", "*.csv"),
+                ("Excel", "*.xlsx"),
+                ("Tutti i file", "*"),
             ],
         )
         if not path:

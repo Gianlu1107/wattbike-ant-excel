@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1
+
+- **Fix Crash macOS Apertura File**:
+  - Risolto crash `NSInvalidArgumentException` (`setAllowedFileTypes`) su macOS all'apertura del selettore file (`Apri CSV/Excel…`) sostituendo i pattern con punto e virgola (`*.csv;*.xlsx`) con pattern compatibili (`*.csv *.xlsx`).
+
 ## 1.7.0
 
 - **Timer Tabata Integrato (Picco Multiplo)**:
