@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.2
+
+- **UI Redesign Cosmetico**:
+  - Restyling minimal dell'interfaccia (palette carta/inchiostro, accento verde petrolio, controlli flat) mantenendo la struttura classica a toolbar + schede.
+  - Metriche live spostate nel tab **Monitor live**, gerarchia tipografica più chiara e report più leggibile.
+- **Grafici Smooth ad Alta Densità**:
+  - Interpolazione Catmull-Rom densificata + tratto multi-pass per ridurre gli scalini di aliasing di Tk.
+  - Solo linea clean (senza riempimento), con pallini piccoli sui campioni reali e reveal animato all'apertura sessione.
+- **Marker Cadenza sul Picco di Potenza**:
+  - Sul grafico cadenza viene evidenziata la cadenza all'istante del picco di potenza (`cadence_at_peak` @ `t_peak`), non la cadenza massima in un altro momento.
+
 ## 1.7.1
 
 - **Fix Crash macOS Apertura File**:

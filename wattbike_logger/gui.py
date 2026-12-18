@@ -42,30 +42,34 @@ from .updater import apply_update, check_latest_release, frozen_executable
 _UI_FONT = ("Segoe UI", 10) if sys.platform.startswith("win") else ("Helvetica Neue", 10)
 _UI_FONT_BOLD = (_UI_FONT[0], 10, "bold")
 _UI_FONT_BIG = (_UI_FONT[0], 24, "bold")
-_UI_FONT_METRIC = (_UI_FONT[0], 20, "bold")
-_UI_FONT_CARD = (_UI_FONT[0], 15, "bold")
+_UI_FONT_METRIC = (_UI_FONT[0], 23, "bold")
+_UI_FONT_CARD = (_UI_FONT[0], 19, "bold")
 _UI_FONT_SMALL = (_UI_FONT[0], 9)
-_UI_FONT_SMALL_BOLD = (_UI_FONT[0], 8, "bold")
-_UI_FONT_AXIS = (_UI_FONT[0], 8)
+_UI_FONT_SMALL_BOLD = (_UI_FONT[0], 9, "bold")
+_UI_FONT_AXIS = (_UI_FONT[0], 9)
 
-# Palette stile Windows classico
-_WIN_BG = "#ece9d8"
+# Shared visual language: paper, ink and a single performance accent.
+_WIN_BG = "#f4f5f2"
 _PANEL_BG = "#ffffff"
-_CHART_BG = "#ffffff"
-_CHART_PLOT = "#ffffff"
-_CHART_GRID = "#e6e6e6"
-_CHART_AXIS = "#555555"
-_CHART_BORDER = "#b0aca0"
-_POWER_COLOR = "#c0392b"
-_CAD_COLOR = "#2471a3"
+_INK = "#202b29"
+_MUTED = "#53645f"
+_ACCENT = "#146c5e"
+_CHART_BG = _PANEL_BG
+_CHART_PLOT = _PANEL_BG
+_CHART_GRID = "#e4e9e6"
+_CHART_AXIS = _MUTED
+_CHART_BORDER = "#d4ddd7"
+_POWER_COLOR = _ACCENT
+_CAD_COLOR = "#526c85"
+_DANGER = "#a23f36"
 
 
 class WattbikeApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title(f"Wattbike ANT+ / BLE Analyzer & Logger — v{__version__}")
-        self.geometry("920x740")
-        self.minsize(820, 640)
+        self.geometry("1080x820")
+        self.minsize(960, 760)
 
         # Su macOS forza tema Light a livello di finestra Cocoa (evita dark mode ibrido illegibile)
         if sys.platform == "darwin":
@@ -101,6 +105,9 @@ class WattbikeApp(tk.Tk):
         self._last_rows: list[dict[str, Any]] = []
         self._last_analysis: SinglePeakAnalysis | MultiPeakAnalysis | None = None
         self._redraw_job: str | None = None
+        self._chart_anim_job: str | None = None
+        self._chart_reveal = 1.0
+        self._chart_anim_target = 1.0
 
         self._pkt_count = 0
         self._power_sum = 0.0
@@ -142,8 +149,7 @@ class WattbikeApp(tk.Tk):
 
     def _build_style(self) -> None:
         style = ttk.Style(self)
-        wsys = self.tk.call("tk", "windowingsystem")
-        theme = "winnative" if wsys == "win32" else "clam"
+        theme = "clam"
         try:
             style.theme_use(theme)
         except tk.TclError:
@@ -151,109 +157,51 @@ class WattbikeApp(tk.Tk):
 
         self.configure(bg=_WIN_BG)
 
+        style.configure(".", font=_UI_FONT, background=_WIN_BG, foreground=_INK,
+                        bordercolor=_CHART_BORDER, lightcolor=_CHART_BORDER, darkcolor=_CHART_BORDER)
         style.configure("TFrame", background=_WIN_BG)
-        style.configure("TLabel", background=_WIN_BG, foreground="#000000", font=_UI_FONT)
-        style.configure("Title.TLabel", background=_WIN_BG, font=(_UI_FONT[0], 11, "bold"), foreground="#1a252f")
-        style.configure("Big.TLabel", background=_WIN_BG, font=_UI_FONT_BIG, foreground="#2c3e50")
-        style.configure("Status.TLabel", background=_WIN_BG, font=_UI_FONT_SMALL, foreground="#222222")
-        style.configure("Header.TLabel", background=_WIN_BG, font=(_UI_FONT[0], 11, "bold"), foreground="#2c3e50")
+        style.configure("TLabel", background=_WIN_BG, foreground=_INK, font=_UI_FONT)
+        style.configure("Title.TLabel", font=(_UI_FONT[0], 23, "bold"), foreground=_INK)
+        style.configure("Big.TLabel", font=_UI_FONT_BIG, foreground=_ACCENT)
+        style.configure("Status.TLabel", font=_UI_FONT_SMALL, foreground=_MUTED)
+        style.configure("Header.TLabel", font=(_UI_FONT[0], 17, "bold"), foreground=_INK)
+        style.configure("MetricCap.TLabel", font=(_UI_FONT[0], 11, "bold"), foreground=_INK)
+        style.configure("TEntry", fieldbackground=_PANEL_BG, padding=(5, 3), insertcolor=_INK)
+        style.map("TEntry", bordercolor=[("focus", _ACCENT)], fieldbackground=[("disabled", _WIN_BG)])
+        style.configure("TSeparator", background=_CHART_BORDER)
 
-        # LabelFrame in stile Windows classico (bordo inciso grigio)
-        style.configure(
-            "TLabelframe",
-            background=_WIN_BG,
-            bordercolor="#919b9c",
-            lightcolor=_WIN_BG,
-            darkcolor=_WIN_BG,
-        )
-        style.configure(
-            "TLabelframe.Label",
-            background=_WIN_BG,
-            foreground="#000000",
-            font=_UI_FONT_BOLD,
-        )
+        style.configure("TLabelframe", background=_WIN_BG, borderwidth=0, relief=tk.FLAT)
+        style.configure("TLabelframe.Label", background=_WIN_BG, foreground=_MUTED, font=_UI_FONT_BOLD)
 
-        # Pulsanti stile Windows classico (rettangolari, bevel 3D, contrasto elevato)
-        style.configure(
-            "TButton",
-            background=_WIN_BG,
-            foreground="#000000",
-            font=_UI_FONT,
-            padding=(10, 4),
-            borderwidth=1,
-            relief=tk.RAISED,
-        )
-        style.map(
-            "TButton",
-            background=[("pressed", "#e0dcc8"), ("active", "#f2efe4"), ("disabled", "#e8e4d4")],
-            relief=[("pressed", tk.SUNKEN), ("!pressed", tk.RAISED)],
-            foreground=[("disabled", "#888888")],
-        )
-
-        style.configure(
-            "Start.TButton",
-            font=_UI_FONT_BOLD,
-            foreground="#0e6251",
-            padding=(12, 5),
-            relief=tk.RAISED,
-        )
-        style.map(
-            "Start.TButton",
-            foreground=[("disabled", "#888888"), ("!disabled", "#0e6251")],
-            background=[("pressed", "#d5e8d4"), ("active", "#eafaf1")],
-        )
-
-        style.configure(
-            "Stop.TButton",
-            font=_UI_FONT_BOLD,
-            foreground="#922b21",
-            padding=(12, 5),
-            relief=tk.RAISED,
-        )
-        style.map(
-            "Stop.TButton",
-            foreground=[("disabled", "#888888"), ("!disabled", "#922b21")],
-            background=[("pressed", "#fadbd8"), ("active", "#fdedec")],
-        )
+        style.configure("TButton", background=_PANEL_BG, foreground=_INK,
+                        padding=(12, 7), borderwidth=1, relief=tk.FLAT)
+        style.map("TButton", background=[("disabled", _WIN_BG), ("pressed", "#dce7e1"), ("active", "#e8eeea")],
+                  foreground=[("disabled", "#86938e")], bordercolor=[("focus", _ACCENT)],
+                  relief=[("!disabled", tk.FLAT)])
+        for name, color, hover in (("Start", _ACCENT, "#0d5549"), ("Stop", _DANGER, "#85322b")):
+            button_style = f"{name}.TButton"
+            style.configure(button_style, font=_UI_FONT_BOLD, background=color, foreground="white",
+                            padding=(18, 8), borderwidth=0, relief=tk.FLAT)
+            style.map(button_style, background=[("disabled", "#e2e8e3"), ("pressed", hover), ("active", hover)],
+                      foreground=[("disabled", "#77857e"), ("!disabled", "white")])
 
         style.configure("Toolbar.TButton", font=_UI_FONT, padding=(8, 4))
 
-        # Schede Notebook stile Windows classico
-        style.configure("TNotebook", background=_WIN_BG, tabmargins=[4, 4, 4, 0])
-        style.configure(
-            "TNotebook.Tab",
-            background="#d8d4c4",
-            foreground="#000000",
-            font=_UI_FONT,
-            padding=(14, 5),
-            borderwidth=1,
-        )
-        style.map(
-            "TNotebook.Tab",
-            background=[("selected", _WIN_BG), ("active", "#e4e0d0")],
-            font=[("selected", _UI_FONT_BOLD)],
-        )
+        style.configure("TNotebook", background=_WIN_BG, tabmargins=(0, 0, 0, 0), borderwidth=0)
+        style.configure("TNotebook.Tab", background=_WIN_BG, foreground=_MUTED,
+                        font=_UI_FONT_BOLD, padding=(18, 8), borderwidth=0)
+        style.map("TNotebook.Tab", background=[("selected", _ACCENT), ("active", "#e4ebe5")],
+                  foreground=[("selected", "white")])
 
         # Controlli Radio / Check
         style.configure("TRadiobutton", background=_WIN_BG, foreground="#000000", font=_UI_FONT)
         style.configure("TCheckbutton", background=_WIN_BG, foreground="#000000", font=_UI_FONT)
 
-        # Tabella Treeview
-        style.configure(
-            "Treeview",
-            background="#ffffff",
-            foreground="#000000",
-            fieldbackground="#ffffff",
-            font=_UI_FONT,
-            rowheight=22,
-        )
-        style.configure(
-            "Treeview.Heading",
-            background="#e0dcc8",
-            foreground="#000000",
-            font=_UI_FONT_BOLD,
-            relief=tk.RAISED,
-        )
+        style.configure("Treeview", background=_PANEL_BG, foreground=_INK,
+                        fieldbackground=_PANEL_BG, font=_UI_FONT, rowheight=28, borderwidth=0)
+        style.configure("Treeview.Heading", background="#e4ebe5", foreground=_INK,
+                        font=_UI_FONT_BOLD, relief=tk.FLAT, padding=(4, 6))
+        style.map("Treeview", background=[("selected", _ACCENT)], foreground=[("selected", "white")])
 
     def _build_menu(self) -> None:
         menubar = tk.Menu(self)
@@ -297,13 +245,17 @@ class WattbikeApp(tk.Tk):
         self.bind("<Control-s>", lambda _e: self._on_export_excel())
 
     def _build_ui(self) -> None:
-        # 1. Barra superiore Toolbar
-        top_bar = ttk.Frame(self, padding=(10, 8, 10, 4))
+        masthead = ttk.Frame(self, padding=(20, 6, 20, 4))
+        masthead.pack(fill=tk.X)
+        ttk.Label(masthead, text="Wattbike", style="Title.TLabel").pack(side=tk.LEFT)
+        ttk.Label(masthead, text=" /  Analisi sprint", style="Status.TLabel").pack(side=tk.LEFT, padx=8)
+        ttk.Label(masthead, text=f"ANT+ / BLE   ·   v{__version__}", style="Status.TLabel").pack(side=tk.RIGHT)
+        top_bar = ttk.Frame(self, padding=(20, 0, 20, 8))
         top_bar.pack(fill=tk.X)
 
         self.btn_start = ttk.Button(
             top_bar,
-            text="▶  Start",
+            text="Avvia test",
             style="Start.TButton",
             command=self._on_start,
             state=tk.DISABLED,
@@ -312,7 +264,7 @@ class WattbikeApp(tk.Tk):
 
         self.btn_stop = ttk.Button(
             top_bar,
-            text="■  Stop",
+            text="Termina test",
             style="Stop.TButton",
             command=self._on_stop,
             state=tk.DISABLED,
@@ -358,11 +310,12 @@ class WattbikeApp(tk.Tk):
         )
         self.btn_drivers.pack(side=tk.RIGHT)
 
-        ttk.Label(top_bar, text=f"Wattbike Logger v{__version__}", style="Title.TLabel").pack(side=tk.RIGHT, padx=14)
+        ttk.Separator(self).pack(fill=tk.X, padx=20)
 
-        # 2. Riquadro opzioni (Modalità test senza parentesi, Device ID, Bluetooth)
-        opts_box = ttk.LabelFrame(self, text=" Configurazione Sessione & Radio ", padding=(8, 4))
-        opts_box.pack(fill=tk.X, padx=10, pady=(2, 6))
+        opts_box = ttk.LabelFrame(self, text="CONFIGURAZIONE SESSIONE", padding=(0, 5))
+        opts_box.pack(fill=tk.X, padx=20, pady=(8, 6))
+        opts_radio = ttk.Frame(opts_box)
+        opts_radio.pack(fill=tk.X, pady=(5, 0), side=tk.BOTTOM)
 
         ttk.Label(opts_box, text="Modalità:", font=_UI_FONT_BOLD).pack(side=tk.LEFT, padx=(4, 6))
         self.rb_single = ttk.Radiobutton(
@@ -399,18 +352,18 @@ class WattbikeApp(tk.Tk):
 
         self.var_ble = tk.BooleanVar(value=True)
         self.chk_ble = ttk.Checkbutton(
-            opts_box,
-            text="Anche Bluetooth LE (CPS)",
+            opts_radio,
+            text="Abilita Bluetooth LE (CPS)",
             variable=self.var_ble,
             command=self._update_start_enabled,
         )
-        self.chk_ble.pack(side=tk.LEFT, padx=(16, 4))
+        self.chk_ble.pack(side=tk.LEFT, padx=(4, 12))
 
-        self.lbl_detected = ttk.Label(opts_box, text="", style="Status.TLabel")
-        self.lbl_detected.pack(side=tk.RIGHT, padx=8)
+        self.lbl_detected = ttk.Label(opts_radio, text="", style="Status.TLabel")
+        self.lbl_detected.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
 
         # 2b. Barra Timer Tabata (visibile in modalità Picco Multiplo)
-        self.tabata_bar = ttk.LabelFrame(self, text=" Timer Tabata Integrato (Picco Multiplo) ", padding=(8, 4))
+        self.tabata_bar = ttk.LabelFrame(self, text="TIMER TABATA", padding=(0, 3))
         self.chk_tabata = ttk.Checkbutton(
             self.tabata_bar,
             text="Usa Timer Tabata",
@@ -438,30 +391,11 @@ class WattbikeApp(tk.Tk):
             v.trace_add("write", lambda *_: self._on_tabata_cfg_changed())
 
         # 3. Metriche live (6 riquadri beveled incassati ad alto contrasto)
-        self.metrics_wrap = ttk.Frame(self, padding=(10, 0))
-        self.metrics_wrap.pack(fill=tk.X)
-        metrics_wrap = self.metrics_wrap
-
-        self.lbl_power = self._metric_box(metrics_wrap, "POTENZA", "— W", 0)
-        self.lbl_cadence = self._metric_box(metrics_wrap, "CADENZA", "— rpm", 1)
-        self.lbl_torque = self._metric_box(metrics_wrap, "COPPIA", "— Nm", 2)
-        self.lbl_elapsed = self._metric_box(metrics_wrap, "TEMPO", "00:00", 3)
-        self.lbl_avg = self._metric_box(metrics_wrap, "MEDIA W", "—", 4)
-        self.lbl_packets = self._metric_box(metrics_wrap, "PACCHETTI", "0", 5)
-
         # 4. Barra di stato inferiore incassata
-        status_bar = tk.Frame(
-            self,
-            bg=_WIN_BG,
-            relief=tk.SUNKEN,
-            bd=1,
-            highlightthickness=1,
-            highlightbackground="#b0aca0",
-            height=24,
-        )
+        status_bar = tk.Frame(self, bg=_WIN_BG, height=24)
         status_bar.pack(fill=tk.X, side=tk.BOTTOM, padx=4, pady=(2, 2))
 
-        self.lbl_status = tk.Label(status_bar, text="Preparazione radio ANT+ / BLE…", bg=_WIN_BG, fg="#222222", font=_UI_FONT_SMALL)
+        self.lbl_status = tk.Label(status_bar, text="Preparazione radio ANT+ / BLE…", bg=_WIN_BG, fg=_MUTED, font=_UI_FONT_SMALL, anchor=tk.W)
         self.lbl_status.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
 
         self.lbl_stats_status = tk.Label(status_bar, text="Modalità: Picco Singolo", bg=_WIN_BG, fg="#444444", font=_UI_FONT_SMALL, width=24, anchor=tk.E)
@@ -474,10 +408,13 @@ class WattbikeApp(tk.Tk):
 
         # --- Tab 1: Monitor Live & Grafici ---
         self.tab_live = ttk.Frame(self.notebook, padding=6)
-        self.notebook.add(self.tab_live, text="  Monitor Live & Grafici  ")
+        self.notebook.add(self.tab_live, text="Monitor live")
 
-        self.lbl_countdown = ttk.Label(self.tab_live, text="", style="Big.TLabel", anchor=tk.CENTER)
-        self.lbl_countdown.pack(fill=tk.X, pady=(0, 2))
+        live_header = ttk.Frame(self.tab_live)
+        live_header.pack(fill=tk.X, pady=(0, 5))
+        ttk.Label(live_header, text="Andamento della sessione", style="Header.TLabel").pack(side=tk.LEFT)
+        self.lbl_countdown = ttk.Label(live_header, text="", style="Header.TLabel", anchor=tk.E)
+        self.lbl_countdown.pack(side=tk.RIGHT)
 
         # Banner live Tabata (nascosto finché non parte una sessione Tabata)
         self.tabata_live_frame = tk.Frame(
@@ -515,6 +452,16 @@ class WattbikeApp(tk.Tk):
         )
         self.lbl_tabata_round.pack(side=tk.RIGHT, padx=14, pady=4)
 
+        self.metrics_wrap = ttk.Frame(self.tab_live)
+        self.metrics_wrap.pack(fill=tk.X, pady=(0, 6))
+        self.lbl_power = self._metric_box(self.metrics_wrap, "POTENZA", "— W", 0)
+        self.lbl_power.configure(fg=_ACCENT)
+        self.lbl_cadence = self._metric_box(self.metrics_wrap, "CADENZA", "— rpm", 1)
+        self.lbl_torque = self._metric_box(self.metrics_wrap, "COPPIA", "— Nm", 2)
+        self.lbl_elapsed = self._metric_box(self.metrics_wrap, "TEMPO", "00:00", 3)
+        self.lbl_avg = self._metric_box(self.metrics_wrap, "MEDIA W", "—", 4)
+        self.lbl_packets = self._metric_box(self.metrics_wrap, "PACCHETTI", "0", 5)
+
         self.plot_frame = ttk.Frame(self.tab_live)
         self.plot_frame.pack(fill=tk.BOTH, expand=True)
 
@@ -529,10 +476,9 @@ class WattbikeApp(tk.Tk):
             font=_UI_FONT_SMALL,
             bg=_PANEL_BG,
             fg="#222222",
-            relief=tk.SUNKEN,
-            bd=1,
-            highlightthickness=1,
-            highlightbackground=_CHART_BORDER,
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=0,
             state=tk.DISABLED,
         )
         scroll = ttk.Scrollbar(log_wrap, command=self.txt_driver_log.yview)
@@ -543,17 +489,16 @@ class WattbikeApp(tk.Tk):
 
         # --- Tab 2: Report Analisi Risultati ---
         self.tab_report = ttk.Frame(self.notebook, padding=8)
-        self.notebook.add(self.tab_report, text="  Report Analisi Risultati  ")
+        self.notebook.add(self.tab_report, text="Report e analisi")
         self._build_report_tab(self.tab_report)
 
     def _metric_box(self, parent: ttk.Frame, caption: str, value: str, col: int) -> tk.Label:
         box = tk.Frame(
             parent,
             bg=_PANEL_BG,
-            relief=tk.SUNKEN,
-            bd=1,
-            highlightthickness=1,
-            highlightbackground=_CHART_BORDER,
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=0,
         )
         box.grid(row=0, column=col, sticky="nsew", padx=3, pady=2)
         parent.columnconfigure(col, weight=1)
@@ -584,10 +529,11 @@ class WattbikeApp(tk.Tk):
         self.lbl_report_title = ttk.Label(
             top_rep, text="Nessun dato analizzato. Registra una sessione o apri un file CSV.", style="Header.TLabel"
         )
-        self.lbl_report_title.pack(side=tk.LEFT)
-
+        ttk.Label(top_rep, text="Risultati della sessione", style="Header.TLabel").pack(side=tk.LEFT)
+        self.lbl_report_title.configure(style="Status.TLabel")
         btn_box = ttk.Frame(top_rep)
         btn_box.pack(side=tk.RIGHT)
+        self.lbl_report_title.pack(anchor=tk.W, pady=(3, 0), side=tk.BOTTOM, fill=tk.X)
         ttk.Button(
             btn_box,
             text="Salva Excel…",
@@ -633,7 +579,7 @@ class WattbikeApp(tk.Tk):
         self.lbl_single_details.pack(anchor=tk.W)
 
         # --- LAYOUT PICCO MULTIPLO ---
-        multi_summary = ttk.LabelFrame(self.frame_multi_report, text=" Riepilogo Sprints & Decadenza ", padding=8)
+        multi_summary = ttk.LabelFrame(self.frame_multi_report, text="RIEPILOGO SPRINT", padding=2)
         multi_summary.pack(fill=tk.X, pady=(0, 6))
 
         self.lbl_m_peaks_count = self._report_card(multi_summary, "PICCHI TOTALI", "0", "Separati da zeri", 0, 0)
@@ -713,9 +659,12 @@ class WattbikeApp(tk.Tk):
         sb_x = ttk.Scrollbar(tbl_frame, orient=tk.HORIZONTAL, command=self.tree_peaks.xview)
         self.tree_peaks.configure(yscrollcommand=sb_y.set, xscrollcommand=sb_x.set)
 
-        self.tree_peaks.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        sb_y.pack(side=tk.RIGHT, fill=tk.Y)
-        sb_x.pack(side=tk.BOTTOM, fill=tk.X)
+        tbl_frame.columnconfigure(0, weight=1)
+        tbl_frame.rowconfigure(0, weight=1)
+        self.tree_peaks.grid(row=0, column=0, sticky="nsew")
+        sb_y.grid(row=0, column=1, sticky="ns")
+        sb_x.grid(row=1, column=0, sticky="ew")
+        self.tree_peaks.tag_configure("alternate", background="#f0f4f1")
 
         self._on_change_test_mode()
 
@@ -725,13 +674,12 @@ class WattbikeApp(tk.Tk):
         card = tk.Frame(
             parent,
             bg=_PANEL_BG,
-            relief=tk.SUNKEN,
-            bd=1,
-            highlightthickness=1,
-            highlightbackground=_CHART_BORDER,
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=0,
         )
-        card.grid(row=row, column=col, sticky="nsew", padx=3, pady=3)
-        parent.columnconfigure(col, weight=1)
+        card.grid(row=row, column=col, sticky="nsew", padx=3, pady=2)
+        parent.columnconfigure(col, weight=1, uniform="report")
 
         tk.Label(
             card,
@@ -767,13 +715,12 @@ class WattbikeApp(tk.Tk):
         card = tk.Frame(
             parent,
             bg=_PANEL_BG,
-            relief=tk.SUNKEN,
-            bd=1,
-            highlightthickness=1,
-            highlightbackground=_CHART_BORDER,
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=0,
         )
-        card.grid(row=row, column=col, sticky="nsew", padx=3, pady=3)
-        parent.columnconfigure(col, weight=1)
+        card.grid(row=row, column=col, sticky="nsew", padx=3, pady=2)
+        parent.columnconfigure(col, weight=1, uniform="report")
 
         tk.Label(
             card,
@@ -892,9 +839,9 @@ class WattbikeApp(tk.Tk):
             else:
                 self.frame_multi_report.tkraise()
 
-        if hasattr(self, "tabata_bar") and hasattr(self, "metrics_wrap"):
+        if hasattr(self, "tabata_bar") and hasattr(self, "notebook"):
             if mode == "multi":
-                self.tabata_bar.pack(fill=tk.X, padx=10, pady=(0, 6), before=self.metrics_wrap)
+                self.tabata_bar.pack(fill=tk.X, padx=20, pady=(0, 6), before=self.notebook)
                 self._on_tabata_cfg_changed()
             else:
                 self.tabata_bar.pack_forget()
@@ -928,11 +875,13 @@ class WattbikeApp(tk.Tk):
         show_xlabel: bool,
     ) -> tk.Canvas:
         frame = ttk.Frame(parent)
-        frame.pack(fill=tk.BOTH, expand=True, pady=2)
+        frame.grid(row=len(parent.winfo_children()) - 1, column=0, sticky="nsew", pady=3)
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(len(parent.winfo_children()) - 1, weight=1, uniform="charts")
         ttk.Label(frame, text=title, style="MetricCap.TLabel").pack(anchor=tk.W)
         canvas = tk.Canvas(
             frame,
-            height=140,
+            height=100,
             bg=_CHART_BG,
             highlightthickness=1,
             highlightbackground=_CHART_BORDER,
@@ -950,11 +899,139 @@ class WattbikeApp(tk.Tk):
         """Evita redraw ripetuti durante il resize o cambio tab."""
         if self._redraw_job is not None:
             return
-        self._redraw_job = self.after(40, self._do_scheduled_redraw)
+        self._redraw_job = self.after(24, self._do_scheduled_redraw)
 
     def _do_scheduled_redraw(self) -> None:
         self._redraw_job = None
         self._redraw_plots()
+
+    def _cancel_chart_animation(self) -> None:
+        if self._chart_anim_job is not None:
+            try:
+                self.after_cancel(self._chart_anim_job)
+            except Exception:
+                pass
+            self._chart_anim_job = None
+
+    def _animate_chart_reveal(self, duration_ms: int = 900) -> None:
+        """Disegna la curva con un reveal fluido (ease-out)."""
+        self._cancel_chart_animation()
+        self._chart_reveal = 0.0
+        self._chart_anim_target = 1.0
+        started = time.perf_counter()
+        dur = max(0.12, duration_ms / 1000.0)
+
+        def tick() -> None:
+            t = min(1.0, (time.perf_counter() - started) / dur)
+            # ease-out cubic
+            self._chart_reveal = 1.0 - (1.0 - t) ** 3
+            self._redraw_plots()
+            if t < 1.0:
+                self._chart_anim_job = self.after(16, tick)
+            else:
+                self._chart_reveal = 1.0
+                self._chart_anim_job = None
+                self._redraw_plots()
+
+        self._chart_anim_job = self.after(16, tick)
+
+    @staticmethod
+    def _catmull_rom_segment(
+        p0: tuple[float, float],
+        p1: tuple[float, float],
+        p2: tuple[float, float],
+        p3: tuple[float, float],
+        t: float,
+    ) -> tuple[float, float]:
+        t2 = t * t
+        t3 = t2 * t
+        x = 0.5 * (
+            (2.0 * p1[0])
+            + (-p0[0] + p2[0]) * t
+            + (2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]) * t2
+            + (-p0[0] + 3.0 * p1[0] - 3.0 * p2[0] + p3[0]) * t3
+        )
+        y = 0.5 * (
+            (2.0 * p1[1])
+            + (-p0[1] + p2[1]) * t
+            + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * t2
+            + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3
+        )
+        return (x, y)
+
+    @classmethod
+    def _smooth_series(
+        cls,
+        series: list[tuple[float, float]],
+        *,
+        samples_per_seg: int = 24,
+        plot_width_px: float | None = None,
+    ) -> list[tuple[float, float]]:
+        """Interpolazione Catmull-Rom ad alta densità (solo visualizzazione)."""
+        if len(series) <= 1:
+            return list(series)
+        n_pts = len(series)
+        dens = samples_per_seg
+        if plot_width_px is not None and n_pts > 1:
+            # ~1.5 campioni per pixel: curva densa senza soffocare Tk.
+            dens = max(dens, int(math.ceil((plot_width_px * 1.5) / (n_pts - 1))))
+            dens = min(dens, 56)
+        if len(series) == 2:
+            (x0, y0), (x1, y1) = series
+            n = max(16, dens)
+            return [
+                (x0 + (x1 - x0) * (i / n), y0 + (y1 - y0) * (i / n))
+                for i in range(n + 1)
+            ]
+
+        pts = list(series)
+        padded = [pts[0], *pts, pts[-1]]
+        out: list[tuple[float, float]] = []
+        for i in range(1, len(padded) - 2):
+            p0, p1, p2, p3 = padded[i - 1], padded[i], padded[i + 1], padded[i + 2]
+            for j in range(dens):
+                t = j / dens
+                out.append(cls._catmull_rom_segment(p0, p1, p2, p3, t))
+        out.append(pts[-1])
+        return out
+
+    @staticmethod
+    def _polyline_coords(
+        points: list[tuple[float, float]],
+        sx,
+        sy,
+        *,
+        dx: float = 0.0,
+        dy: float = 0.0,
+    ) -> list[float]:
+        coords: list[float] = []
+        for x, y in points:
+            coords.extend([sx(x) + dx, sy(y) + dy])
+        return coords
+
+    @staticmethod
+    def _draw_hires_line(canvas: tk.Canvas, coords: list[float], color: str) -> None:
+        """Linea fine con alone soft multi-pass (anti-aliasing simulato su Tk)."""
+        if len(coords) < 4:
+            return
+        # Alone soft: tratti leggermente offset e più chiari.
+        soft = {
+            _POWER_COLOR: "#b7d7cf",
+            _ACCENT: "#b7d7cf",
+            _CAD_COLOR: "#b7c6d4",
+        }.get(color, "#c5ccc9")
+        mid = {
+            _POWER_COLOR: "#6fa89b",
+            _ACCENT: "#6fa89b",
+            _CAD_COLOR: "#7e93a8",
+        }.get(color, "#8a9692")
+        for dx, dy in ((0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)):
+            shifted: list[float] = []
+            for i in range(0, len(coords), 2):
+                shifted.extend([coords[i] + dx, coords[i + 1] + dy])
+            canvas.create_line(*shifted, fill=soft, width=3, capstyle=tk.ROUND, joinstyle=tk.ROUND)
+        canvas.create_line(*coords, fill=mid, width=2, capstyle=tk.ROUND, joinstyle=tk.ROUND)
+        canvas.create_line(*coords, fill=color, width=2, capstyle=tk.ROUND, joinstyle=tk.ROUND)
 
     @staticmethod
     def _nice_ticks(lo: float, hi: float, n: int = 5) -> list[float]:
@@ -994,8 +1071,8 @@ class WattbikeApp(tk.Tk):
         canvas.delete("all")
         w = max(int(canvas.winfo_width()), 40)
         h = max(int(canvas.winfo_height()), 40)
-        left, right, top = 48, 24, 10
-        bottom = 26 if getattr(canvas, "_show_xlabel", False) else 20
+        left, right, top = 58, 28, 12
+        bottom = 37 if getattr(canvas, "_show_xlabel", False) else 23
         plot_w = max(w - left - right, 10)
         plot_h = max(h - top - bottom, 10)
         x0, y0 = left, top
@@ -1059,39 +1136,50 @@ class WattbikeApp(tk.Tk):
         if getattr(canvas, "_show_xlabel", False):
             canvas.create_text((x0 + x1) / 2, h - 3, text="tempo (s)", anchor=tk.S, fill=_CHART_AXIS, font=_UI_FONT_SMALL)
 
-        if len(series) < 2:
-            canvas.create_text((x0 + x1) / 2, (y0 + y1) / 2, text="in attesa di dati…", fill="#999999", font=_UI_FONT_SMALL)
+        if not series:
+            canvas.create_text((x0 + x1) / 2, (y0 + y1) / 2,
+                               text="Avvia un test o apri una sessione", fill=_MUTED, font=_UI_FONT_SMALL)
+            return
+        if len(series) == 1:
+            px, py = sx(series[0][0]), sy(series[0][1])
+            canvas.create_oval(px - 4, py - 4, px + 4, py + 4, fill=color, outline="")
             return
 
-        pts: list[float] = []
-        for x, y in series:
-            pts.extend([sx(x), sy(y)])
-        poly = [sx(series[0][0]), y1]
-        for x, y in series:
-            poly.extend([sx(x), sy(y)])
-        poly.extend([sx(series[-1][0]), y1])
-        try:
-            canvas.create_polygon(*poly, fill=color, outline="", stipple="gray50")
-        except tk.TclError:
-            pass
-        # Disegno lineare senza smooth=True per evitare cappi, overshoots o artefatti spline
-        canvas.create_line(*pts, fill=color, width=1.8)
+        raw_pts = list(series)
+        smooth = self._smooth_series(raw_pts, plot_width_px=float(plot_w))
+        reveal = max(0.0, min(1.0, float(getattr(self, "_chart_reveal", 1.0))))
+        if reveal < 1.0 and len(smooth) > 2:
+            cut = max(2, int(round((len(smooth) - 1) * reveal)) + 1)
+            smooth = smooth[:cut]
 
-        lx, ly = sx(series[-1][0]), sy(series[-1][1])
-        canvas.create_oval(lx - 3, ly - 3, lx + 3, ly + 3, fill=color, outline="")
+        coords = self._polyline_coords(smooth, sx, sy)
+        self._draw_hires_line(canvas, coords, color)
+
+        # Pallini piccoli sui campioni reali (non sulla spline)
+        last_idx = int((len(raw_pts) - 1) * reveal) if reveal < 1.0 else len(raw_pts) - 1
+        step = 1 if len(raw_pts) <= 90 else 2
+        for i, (x, y) in enumerate(raw_pts):
+            if i > last_idx or (i % step) != 0:
+                continue
+            px, py = sx(x), sy(y)
+            canvas.create_oval(px - 1.4, py - 1.4, px + 1.4, py + 1.4, fill=color, outline="", width=0)
+
+        tip = smooth[-1]
+        lx, ly = sx(tip[0]), sy(tip[1])
+        canvas.create_oval(lx - 3.2, ly - 3.2, lx + 3.2, ly + 3.2, fill=color, outline=_PANEL_BG, width=1)
         canvas.create_text(
             min(lx + 8, x1 - 4),
             max(ly - 8, y0 + 4),
-            text=f"{series[-1][1]:.0f}",
+            text=f"{tip[1]:.0f}",
             anchor=tk.W,
             fill=color,
-            font=_UI_FONT_SMALL,
+            font=_UI_FONT_SMALL_BOLD,
         )
 
         active_markers = markers if markers is not None else self._peak_markers
-        if getattr(canvas, "_show_peaks", False) and active_markers:
+        if getattr(canvas, "_show_peaks", False) and active_markers and reveal > 0.92:
             for p_time, p_val, p_lbl in active_markers:
-                if xmin <= p_time <= xmax:
+                if xmin <= p_time <= xmax and p_time <= tip[0] + 1e-6:
                     cx = sx(p_time)
                     cy = sy(p_val)
                     canvas.create_oval(cx - 5, cy - 5, cx + 5, cy + 5, fill="#f39c12", outline="#b03a2e", width=2)
@@ -1224,17 +1312,61 @@ class WattbikeApp(tk.Tk):
         avg = self._power_sum / self._pkt_count if self._pkt_count else 0
         self.lbl_avg.configure(text=f"{avg:.0f}")
         self.lbl_packets.configure(text=str(self._pkt_count))
-        if self._pkt_count % 2 == 0:
-            self._schedule_redraw_plots()
+        self._chart_reveal = 1.0
+        self._schedule_redraw_plots()
+
+    def _series_with_live_trail(
+        self,
+        hist: deque[tuple[float, float]],
+        field: str,
+    ) -> deque[tuple[float, float]] | list[tuple[float, float]]:
+        """Tra un campione e il successivo, estende la punta con interpolazione temporale."""
+        rows = getattr(self, "_demo_rows", None)
+        idx = getattr(self, "_demo_idx", None)
+        t0 = getattr(self, "_demo_t0", None)
+        speed = getattr(self, "_demo_speed", None)
+        if not rows or idx is None or t0 is None or speed is None:
+            return hist
+        if idx <= 0 or idx >= len(rows) or not hist:
+            return hist
+        wall = (time.perf_counter() - t0) * speed
+        prev = rows[idx - 1]
+        nxt = rows[idx]
+        t0s = float(prev.get("elapsed_s") or 0.0)
+        t1s = float(nxt.get("elapsed_s") or 0.0)
+        if t1s <= t0s or wall <= t0s:
+            return hist
+        alpha = min(1.0, max(0.0, (wall - t0s) / (t1s - t0s)))
+        # ease-in-out per la punta
+        alpha = alpha * alpha * (3.0 - 2.0 * alpha)
+        v0 = prev.get(field)
+        v1 = nxt.get(field)
+        if v0 is None or v1 is None or str(v0).strip() == "" or str(v1).strip() == "":
+            return hist
+        t = t0s + (t1s - t0s) * alpha
+        v = float(v0) + (float(v1) - float(v0)) * alpha
+        out = list(hist)
+        out.append((t, v))
+        return out
 
     def _redraw_plots(self) -> None:
         if getattr(self, "canvas_power", None) is not None:
-            self._draw_series(self.canvas_power, self._power_hist, markers=self._power_peak_markers)
+            self._draw_series(
+                self.canvas_power,
+                self._series_with_live_trail(self._power_hist, "instantaneous_power_w"),  # type: ignore[arg-type]
+                markers=self._power_peak_markers,
+            )
         if getattr(self, "canvas_cad", None) is not None:
-            self._draw_series(self.canvas_cad, self._cad_hist, markers=self._cad_peak_markers)
+            self._draw_series(
+                self.canvas_cad,
+                self._series_with_live_trail(self._cad_hist, "cadence_rpm"),  # type: ignore[arg-type]
+                markers=self._cad_peak_markers,
+            )
 
     def _clear_previous_test(self) -> None:
         """Pulisce i dati e i report del test precedente prima di avviare una nuova sessione."""
+        self._cancel_chart_animation()
+        self._chart_reveal = 1.0
         self._last_rows = []
         self._last_analysis = None
 
@@ -1447,7 +1579,7 @@ class WattbikeApp(tk.Tk):
         self._recording = True
         self._busy = False
         self.btn_stop.configure(state=tk.NORMAL)
-        self.lbl_countdown.configure(text="")
+        self.lbl_countdown.configure(text="Registrazione in corso")
         self._start_tabata_timer()
 
     def _get_tabata_cfg(self) -> tuple[bool, int, int, int]:
@@ -1690,10 +1822,11 @@ class WattbikeApp(tk.Tk):
                     f"Istante cadenza max: {pk.t_cad_max or '—'} s"
                 )
                 self._power_peak_markers.append((pk.t_peak, float(pk.power_peak), f"{pk.power_peak}W @ {pk.t_peak:.1f}s"))
-                c_val = float(pk.cadence_max or pk.cadence_at_peak or 0)
-                t_c = pk.t_cad_max or pk.t_peak
+                c_val = float(pk.cadence_at_peak or 0)
                 if c_val > 0:
-                    self._cad_peak_markers.append((t_c, c_val, f"{int(c_val)} rpm @ {t_c:.1f}s"))
+                    self._cad_peak_markers.append(
+                        (pk.t_peak, c_val, f"{int(c_val)} rpm @ {pk.t_peak:.1f}s")
+                    )
             else:
                 self.lbl_single_details.configure(text="Nessun picco significativo rilevato.")
 
@@ -1716,10 +1849,9 @@ class WattbikeApp(tk.Tk):
 
             for pk in analysis.peaks:
                 self._power_peak_markers.append((pk.t_peak, float(pk.power_peak), f"#{pk.index}: {pk.power_peak}W"))
-                c_val = float(pk.cadence_max or pk.cadence_at_peak or 0)
-                t_c = pk.t_cad_max or pk.t_peak
+                c_val = float(pk.cadence_at_peak or 0)
                 if c_val > 0:
-                    self._cad_peak_markers.append((t_c, c_val, f"#{pk.index}: {int(c_val)} rpm"))
+                    self._cad_peak_markers.append((pk.t_peak, c_val, f"#{pk.index}: {int(c_val)} rpm"))
 
             self._refresh_multi_table()
 
@@ -1743,7 +1875,7 @@ class WattbikeApp(tk.Tk):
             peaks = self._last_analysis.peaks
 
         w = self._get_athlete_weight()
-        for pk in peaks:
+        for row_index, pk in enumerate(peaks):
             if pk.index == 1:
                 dec_p_w_str = "— (Base)"
                 dec_p_pct_str = "—"
@@ -1760,6 +1892,7 @@ class WattbikeApp(tk.Tk):
             self.tree_peaks.insert(
                 "",
                 tk.END,
+                tags=("alternate",) if row_index % 2 else (),
                 values=(
                     f"#{pk.index}",
                     f"{pk.t_app:.3f}",
@@ -1876,9 +2009,60 @@ class WattbikeApp(tk.Tk):
 
         self._update_analysis(clean)
         self._session_saved = True
-        self.notebook.select(self.tab_report)
+        self.notebook.select(self.tab_live)
+        self._animate_chart_reveal(1100)
         if filename:
             self._set_status(f"Aperto {filename} ({len(clean)} righe deduplicate)")
+
+    def play_smooth_demo(self, *, seconds: float = 24.0, hz: float = 1.5, speed: float = 1.15) -> None:
+        """Demo live: pochi campioni reali, curva visualizzata ultra-smooth in tempo reale."""
+        from .demo import generate_demo_rows
+
+        self._cancel_chart_animation()
+        self._clear_previous_test()
+        self._tabata_intervals = None
+        self._session_saved = True
+        self.notebook.select(self.tab_live)
+        self._set_status("Demo smooth in corso…")
+
+        # Pochi punti (es. 1.5 Hz) ma interpolati densamente a video.
+        rows = generate_demo_rows(seconds=seconds, hz=hz)
+        self._demo_rows = rows
+        self._demo_idx = 0
+        self._demo_t0 = time.perf_counter()
+        self._demo_speed = max(0.4, float(speed))
+        self._power_hist.clear()
+        self._cad_hist.clear()
+        self._pkt_count = 0
+        self._power_sum = 0.0
+        self._chart_reveal = 1.0
+        self._power_peak_markers.clear()
+        self._cad_peak_markers.clear()
+
+        def step() -> None:
+            if not hasattr(self, "_demo_rows"):
+                return
+            wall = (time.perf_counter() - self._demo_t0) * self._demo_speed
+            while self._demo_idx < len(self._demo_rows):
+                row = self._demo_rows[self._demo_idx]
+                if float(row.get("elapsed_s") or 0) > wall:
+                    break
+                self._demo_idx += 1
+                self._on_live_row(row)
+            # Ridisegno continuo ~60fps: la spline “scorre” anche tra un campione e l’altro
+            self._chart_reveal = 1.0
+            self._redraw_plots()
+            if self._demo_idx >= len(self._demo_rows):
+                self._last_rows = list(self._demo_rows)
+                self._update_analysis(self._last_rows)
+                self._animate_chart_reveal(750)
+                self._set_status(
+                    f"Demo completata — {len(self._demo_rows)} campioni grezzi @ {hz:.1f} Hz, curva interpolata"
+                )
+                return
+            self.after(16, step)
+
+        self.after(60, step)
 
     def _on_export_excel(self) -> None:
         if self._busy or self._recording:
