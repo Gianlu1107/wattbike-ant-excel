@@ -178,6 +178,7 @@ if is_macos:
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "12.0",
             "NSAppleEventsUsageDescription": "Wattbike Logger",
+            "NSBluetoothAlwaysUsageDescription": "Connect to the Wattbike and Bluetooth sensors.",
         },
     )
 else:

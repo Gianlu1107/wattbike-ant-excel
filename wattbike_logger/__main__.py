@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -72,25 +74,31 @@ def cmd_record(args: argparse.Namespace) -> int:
         try:
             session.open_stick()
             session.begin_capture()
-            duration = args.duration if args.duration is not None else 1e9
-            t_end = __import__("time").time() + duration
-            try:
-                while __import__("time").time() < t_end:
-                    __import__("time").sleep(0.25)
-            except KeyboardInterrupt:
-                print("\nStop.")
-            rows = session.stop()
-            if dedupe:
-                from .recorder import filter_metric_rows
-
-                rows = filter_metric_rows(rows, dedupe_events=True)
+            t_end = None if args.duration is None else time.monotonic() + args.duration
+            while t_end is None or time.monotonic() < t_end:
+                if not session.is_ready:
+                    print(f"Radio disconnesse: {session.last_error or 'segnale perso'}", file=sys.stderr)
+                    break
+                time.sleep(0.25 if t_end is None else min(0.25, max(0, t_end - time.monotonic())))
+        except KeyboardInterrupt:
+            print("\nStop.")
         except Exception as exc:
             print(f"Errore ANT+/BLE: {exc}", file=sys.stderr)
-            try:
-                session.stop()
-            except Exception:
-                pass
             return 2
+        finally:
+            rows = session.stop()
+        if dedupe:
+            # I contatori a 8 bit ripartono da zero: deduplica solo eventi consecutivi per stream.
+            last_events = {}
+            unique = []
+            for row in rows:
+                key = (row.get("source"), row.get("device_id"), row.get("page"))
+                event = row.get("event_count")
+                if row.get("source") != "ble" and event is not None and last_events.get(key) == event:
+                    continue
+                last_events[key] = event
+                unique.append(row)
+            rows = unique
         found_id = session.found_device_id
         source_label = "Wattbike ANT+ + Bluetooth LE (CPS)"
     else:
@@ -319,11 +327,24 @@ def main(argv: list[str] | None = None) -> int:
     # Frozen: permetti setup-drivers / scan / … da riga di comando
     parser = build_parser()
     args = parser.parse_args(argv_list)
+    for name in ("duration", "timeout", "hz"):
+        value = getattr(args, name, None)
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            parser.error(f"--{name} deve essere un numero finito positivo")
+    if not 0 <= getattr(args, "device_id", 0) <= 65535:
+        parser.error("--device-id deve essere compreso tra 0 e 65535")
     if not getattr(args, "command", None):
         from .gui import run_gui
 
         return run_gui()
-    return args.func(args)
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        print("\nInterrotto.", file=sys.stderr)
+        return 130
+    except Exception as exc:
+        print(f"Errore: {str(exc) or type(exc).__name__}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ function Show-Msg([string]$Text, [string]$Title = "Wattbike Logger") {
 }
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Exe = Get-ChildItem -Path $Root -Filter "WattbikeLogger*.exe" | Select-Object -First 1
+$Exe = Get-ChildItem -Path $Root -File -Filter "WattbikeLogger*.exe" | Where-Object { $_.Name -notlike '*-Setup.exe' } | Select-Object -First 1
 if (-not $Exe) {
     Show-Msg "WattbikeLogger-windows-x64.exe non trovato nella cartella dello zip."
     exit 1

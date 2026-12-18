@@ -53,7 +53,8 @@ class LiveSession:
         self._node: Node | None = None
         self._worker: threading.Thread | None = None
         self._lock = threading.Lock()
-        self._seen_events: set[tuple[Any, Any, Any]] = set()
+        self._lifecycle = threading.RLock()
+        self._stop_requested = threading.Event()
         self._started_at = time.time()
         self._use_paired = mode == "paired"
         self._meter: PowerMeter | None = None
@@ -77,6 +78,8 @@ class LiveSession:
             return
 
         with self._lock:
+            if not self.capturing or row.get("elapsed_s", 0) < 0:
+                return
             # 1) Dedup solo ritrasmissioni ANT identiche (stesso event_count + raw).
             if row.get("source", "ant+") == "ant+":
                 key = (
@@ -100,9 +103,9 @@ class LiveSession:
                     t_prev = prev.get("elapsed_s")
                     if t_prev is None:
                         continue
-                    dt = t_curr - t_prev
-                    if dt > 0.45:
-                        break
+                    dt = abs(t_curr - t_prev)
+                    if dt > 0.45 or row.get("device_id") != prev.get("device_id"):
+                        continue
                     p_prev = prev.get("instantaneous_power_w")
                     c_prev = prev.get("cadence_rpm")
                     src_prev = prev.get("source", "ant+")
@@ -185,7 +188,22 @@ class LiveSession:
 
     def open_stick(self) -> None:
         """Inizializza ANT+ (+ BLE opzionale). Blocca finché pronto o errore."""
-        self._error = None
+        with self._lifecycle:
+            if self.is_ready:
+                return
+            if self._node is not None or self._ble is not None:
+                self._stop_radios()
+            self._stop_requested.clear()
+            self.found_device_id = None
+            self._error = None
+            try:
+                self._open_radios()
+            except BaseException as exc:
+                self._error = str(exc) or type(exc).__name__
+                self._stop_radios()
+                raise
+
+    def _open_radios(self) -> None:
         ant_ok = False
         try:
             if self.mode == "scan":
@@ -226,9 +244,12 @@ class LiveSession:
                 self._error = str(exc)
                 raise
 
-        if ant_ok or (self._ble and getattr(self._ble, "connected", False)):
+        if self._stop_requested.is_set():
+            raise RuntimeError("Avvio annullato")
+        if (ant_ok and self._ant_alive()) or (self._ble and self._ble.connected):
+            self._error = None
             self._ready = True
-        elif not ant_ok:
+        else:
             raise RuntimeError(self._error or "Né ANT+ né Bluetooth disponibili")
 
     def _open_rx_scan(self) -> None:
@@ -252,9 +273,13 @@ class LiveSession:
         def on_data(data) -> None:
             device_id = self.device_id or 0
             device_type: int | None = DeviceType.PowerMeter.value
+            if len(data) < 8:
+                return
             if len(data) > 8:
+                if len(data) < 13 or not data[8] & 0x80:
+                    return
                 device_id = data[9] + (data[10] << 8)
-                device_type = data[11]
+                device_type = data[11] & 0x7F
                 if device_type not in INTERESTING_DEVICE_TYPES:
                     return
                 if (
@@ -280,11 +305,10 @@ class LiveSession:
 
         channel.on_broadcast_data = on_data
         channel.on_burst_data = on_data
-        channel.on_acknowledge = on_data
+        channel.on_acknowledge_data = on_data
         channel.open_rx_scan_mode()
         self._use_paired = False
         self._start_node_thread(node)
-        self._ready = True
         self._status("Chiavetta pronta (RX-scan)")
 
     def _open_paired(self) -> None:
@@ -321,7 +345,6 @@ class LiveSession:
         meter.on_data = on_data_with_raw
         self._use_paired = True
         self._start_node_thread(node)
-        self._ready = True
         self._status("Chiavetta pronta (paired)")
 
     def _start_node_thread(self, node: Node) -> None:
@@ -329,49 +352,75 @@ class LiveSession:
             try:
                 node.start()
             except Exception as exc:
-                self._error = str(exc)
+                self._error = str(exc) or type(exc).__name__
+            finally:
+                if not self._stop_requested.is_set():
+                    self._error = self._error or "ANT+ disconnesso"
+                    self._status(self._error)
 
         self._worker = threading.Thread(target=run, daemon=True, name="ant-live")
         self._worker.start()
 
     def begin_capture(self) -> None:
         """VIA!: azzera buffer e inizia a salvare pacchetti."""
-        with self._lock:
-            self.rows = []
-            self._seen_events.clear()
-            self._last_ant_key = None
-            self._recent_emitted.clear()
-            self._started_at = time.time()
-            self.capturing = True
-        if self._ble is not None:
-            self._ble.begin_capture()
-        self._status("Registrazione in corso...")
+        with self._lifecycle:
+            if not self.is_ready:
+                raise RuntimeError(self.last_error or "Radio non pronta")
+            with self._lock:
+                self.rows = []
+                self._last_ant_key = None
+                self._recent_emitted.clear()
+                self._started_at = time.time()
+                self.capturing = True
+            if self._ble is not None:
+                self._ble.begin_capture(self._started_at)
+            self._status("Registrazione in corso...")
 
     def stop(self) -> list[dict[str, Any]]:
         """Ferma ANT+/BLE e restituisce le righe catturate."""
+        self._stop_requested.set()
+        with self._lifecycle:
+            with self._lock:
+                self.capturing = False
+                rows = list(self.rows)
+            self._status("Arresto...")
+            self._stop_radios()
+            self._status("Fermato")
+            return rows
+
+    def _stop_radios(self) -> None:
+        self._ready = False
+        self._stop_requested.set()
         with self._lock:
             self.capturing = False
-            rows = list(self.rows)
-        self._status("Arresto...")
+        error = None
         if self._ble is not None:
             try:
                 self._ble.stop()
-            except Exception:
-                pass
-            self._ble = None
+                self._ble = None
+            except Exception as exc:
+                error = exc
         SessionRecorder._safe_stop(self._node)
-        self._node = None
-        self._ready = False
         if self._worker and self._worker.is_alive():
             self._worker.join(timeout=2.0)
-        self._worker = None
-        self._release_ant_usb(reset_device=False)
-        self._status("Fermato")
-        return rows
+        if self._ant_alive():
+            error = error or RuntimeError("Timeout arresto ANT+")
+        else:
+            self._worker = None
+            self._node = None
+            self._meter = None
+        if error:
+            self._error = str(error)
+            raise error
+
+    def _ant_alive(self) -> bool:
+        return bool(self._worker and self._worker.is_alive())
 
     @property
     def is_ready(self) -> bool:
-        return self._ready
+        return self._ready and not self._stop_requested.is_set() and (
+            self._ant_alive() or bool(self._ble and self._ble.connected)
+        )
 
     @property
     def last_error(self) -> str | None:

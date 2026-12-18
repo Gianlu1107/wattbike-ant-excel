@@ -2,8 +2,8 @@
 # Installer Linux: binario in ~/.local/bin + .desktop
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
-BIN_SRC="$(find "$DIR" -maxdepth 1 -type f -name 'WattbikeLogger-linux*' | head -1 || true)"
-if [[ -z "$BIN_SRC" ]]; then
+BIN_SRC="$DIR/WattbikeLogger-linux-x64"
+if [[ ! -f "$BIN_SRC" ]]; then
   echo "WattbikeLogger-linux-x64 non trovato." >&2
   exit 1
 fi

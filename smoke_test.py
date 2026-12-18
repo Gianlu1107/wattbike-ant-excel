@@ -95,6 +95,24 @@ def main() -> None:
     assert mp_tab.peaks[0].power_peak == 1200
     assert mp_tab.peaks[1].power_peak == 1050
 
+    # Un campione esattamente sul confine appartiene solo al round successivo.
+    boundary = [
+        {"elapsed_s": t, "source": "ant+", "instantaneous_power_w": p}
+        for t, p in [(0, 100), (1, 200), (2, 900), (3, 400), (4, 1500)]
+    ]
+    intervals = [(0.0, 2.0), (2.0, 4.0)]
+    tab = analyze_session(boundary, mode="multi", tabata_intervals=intervals)
+    assert [pk.power_peak for pk in tab.peaks] == [200, 900]
+
+    # Il contatore ANT a 8 bit riparte da zero senza perdere gli eventi validi.
+    from wattbike_logger.recorder import filter_metric_rows
+    events = [
+        {"source": "ant+", "device_id": 1, "page": 0x10,
+         "event_count": i % 256, "instantaneous_power_w": 100}
+        for i in range(600)
+    ]
+    assert len(filter_metric_rows([r for event in events for r in (event, event)])) == 600
+
     # BLE CPS Wattbike (da sessione reale): stessi campi ANT-like
     ble = parse_cycling_power_measurement(bytes.fromhex("094f560059720a520018006e000b0300"))
     assert ble["instantaneous_power_w"] == 86
@@ -119,6 +137,20 @@ def main() -> None:
         write_xlsx(xlsx, rows, meta={"mode": "test"})
         write_csv(csv_path, rows)
         assert xlsx.stat().st_size > 0
+        from openpyxl import load_workbook
+        write_xlsx(xlsx, boundary, mode="multi", athlete_weight_kg=75.0,
+                   tabata_intervals=intervals)
+        wb = load_workbook(xlsx, data_only=True)
+        try:
+            assert wb.sheetnames == ["analisi", "raw", "meta"]
+            report = list(wb["analisi"].values)
+            peaks = [r[4] for r in report if r[0] in ("Picco 1", "Picco 2")][:2]
+            assert peaks == [200, 900], peaks
+            assert wb["raw"].max_row == len(boundary) + 1
+            metadata = dict(wb["meta"].iter_rows(min_row=2, values_only=True))
+            assert metadata["rows"] == len(boundary)
+        finally:
+            wb.close()
         header = csv_path.read_text(encoding="utf-8").splitlines()[0]
         assert "event_count" in header
         assert "device_type" in header

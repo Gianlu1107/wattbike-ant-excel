@@ -273,7 +273,7 @@ def list_ant_pnp_devices() -> list[PnpAntDevice]:
     # JSON via PowerShell — nessuna finestra
     ps = r"""
 $ErrorActionPreference='SilentlyContinue'
-$devs = Get-PnpDevice | Where-Object {
+$devs = Get-PnpDevice -PresentOnly | Where-Object {
   $_.InstanceId -match 'VID_0FCF' -or $_.FriendlyName -match 'ANT\s*USB'
 }
 $out = @()
@@ -383,8 +383,15 @@ def stick_accessible(timeout_s: float = 3.0) -> bool:
         try:
             from openant.base.driver import find_driver
 
-            find_driver()
-            result[0] = True
+            driver = find_driver()
+            try:
+                driver.open()
+                result[0] = True
+            finally:
+                try:
+                    driver.close()
+                except Exception:
+                    pass
         except Exception:
             result[0] = False
 
@@ -1001,10 +1008,14 @@ def _ensure_macos(on_status: StatusFn | None) -> DriverStatus:
     brew = shutil.which("brew")
     if brew:
         _status(on_status, "Installazione libusb via Homebrew…")
-        subprocess.run([brew, "install", "libusb"], check=False)
+        proc = subprocess.run([brew, "install", "libusb"], check=False)
+        global _usb_backend_configured
+        _usb_backend_configured = False
         configure_usb_backend()
-        if stick_accessible() or True:
+        if proc.returncode == 0 and _libusb_library_present():
             mark_backend_prepared("brew libusb")
+        elif proc.returncode != 0:
+            _status(on_status, "Installazione libusb fallita.")
         return diagnose()
 
     _status(on_status, "Installa Homebrew e poi: brew install libusb")

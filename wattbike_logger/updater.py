@@ -51,10 +51,7 @@ _ensure_ca_certs()
 
 def _ssl_context() -> ssl.SSLContext:
     _ensure_ca_certs()
-    try:
-        ctx = ssl.create_default_context()
-    except Exception:
-        ctx = ssl._create_unverified_context()
+    ctx = ssl.create_default_context()
     ca_file = os.environ.get("SSL_CERT_FILE")
     if ca_file and os.path.isfile(ca_file):
         try:
@@ -110,59 +107,42 @@ def _http_json(url: str, timeout: float = 12.0) -> dict:
 
 def _pick_asset(assets: list[dict]) -> dict | None:
     """Sceglie l'installer nativo per la piattaforma/architettura corrente."""
-    names = [(a.get("name") or "", a) for a in assets]
     mach = platform.machine().lower()
-
+    arm = mach in ("arm64", "aarch64")
+    if not arm and mach not in ("amd64", "x86_64", "x64"):
+        return None
     if sys.platform.startswith("win"):
-        keys = ["windows-x64", "windows", "win"]
-        if mach in ("arm64", "aarch64"):
-            keys = ["windows-arm64", "windows-arm", "windows"]
-        preferred_exts = (".exe", ".msi", ".zip")
+        platform_names = ("windows", "win")
+        extensions = (".exe", ".msi", ".zip")
     elif sys.platform == "darwin":
-        if mach in ("arm64", "aarch64"):
-            keys = ["macos-arm64", "darwin-arm64", "macos-arm", "arm64"]
-        else:
-            keys = ["macos-x64", "macos-amd64", "macos-x86_64", "darwin-x64", "x86_64", "x64"]
-        keys += ["macos", "darwin", "mac"]
-        preferred_exts = (".pkg", ".dmg", ".zip")
+        platform_names = ("macos", "darwin", "mac")
+        extensions = (".pkg", ".dmg", ".zip")
+    elif sys.platform.startswith("linux"):
+        platform_names = ("linux",)
+        extensions = (".deb", ".zip")
     else:
-        if mach in ("aarch64", "arm64"):
-            keys = ["linux-arm64", "linux-aarch64", "arm64"]
-        else:
-            keys = ["linux-x64", "linux-amd64", "linux-x86_64", "x86_64", "x64"]
-        keys += ["linux"]
-        preferred_exts = (".deb", ".AppImage", ".rpm", ".zip")
+        return None
+    architectures = ("arm64", "aarch64") if arm else ("x64", "amd64", "x86_64")
+    names = []
+    for asset in assets:
+        name = asset.get("name") or ""
+        lower = name.lower()
+        if (
+            lower.startswith(tuple(f"wattbikelogger-{os_name}-" for os_name in platform_names))
+            and any(f"-{arch}." in lower or f"-{arch}-" in lower for arch in architectures)
+            and lower.endswith(extensions)
+        ):
+            names.append((name, asset))
 
     def score(name: str) -> int:
         lower = name.lower()
         s = 0
-        for i, key in enumerate(keys):
-            if key in lower:
-                s += 100 - i
-        for i, ext in enumerate(preferred_exts):
+        for i, ext in enumerate(extensions):
             if lower.endswith(ext):
                 s += 40 - i * 5
                 break
-        if lower.endswith(".zip"):
-            s += 30  # preferisci zip .app per auto-update quando scrivibile
         if lower.endswith(".pkg") or lower.endswith(".msi") or lower.endswith(".deb") or "setup" in lower:
             s += 20  # installer nativo (download manuale / client nuovi)
-        if sys.platform == "darwin":
-            dest_app = Path("/Applications/WattbikeLogger.app")
-            # Se la cartella /Applications/WattbikeLogger.app esiste ma non è scrivibile dall'utente corrente,
-            # privilegia .pkg che eleva i permessi tramite l'Installer di macOS
-            if dest_app.exists() and not os.access(dest_app, os.W_OK) and lower.endswith(".pkg"):
-                s += 25
-        if "wattbike" in lower:
-            s += 3
-        if sys.platform != "darwin" and "macos" in lower:
-            s -= 50
-        if not sys.platform.startswith("win") and ("windows" in lower or (lower.endswith(".exe") and "setup" not in lower and "linux" not in lower)):
-            # penalizza exe Windows su altre piattaforme; Setup.exe è comunque win-only via keys
-            if not sys.platform.startswith("win"):
-                s -= 50
-        if not sys.platform.startswith("linux") and "linux" in lower:
-            s -= 40
         return s
 
     ranked = sorted(((score(n), n, a) for n, a in names), key=lambda t: t[0], reverse=True)
@@ -177,7 +157,7 @@ def check_latest_release(
     """Restituisce ReleaseInfo se c'è una versione più nuova, altrimenti None."""
     try:
         data = _http_json(API_LATEST)
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError):
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ssl.SSLError, json.JSONDecodeError):
         return None
 
     tag = data.get("tag_name") or ""
@@ -220,6 +200,9 @@ def download_file(
                 done += len(chunk)
                 if on_progress:
                     on_progress(done, total)
+    if total and done != total:
+        dest.unlink(missing_ok=True)
+        raise OSError(f"Download incompleto: {done}/{total} byte")
     return dest
 
 
@@ -238,9 +221,8 @@ def _unpack_if_zip(path: Path, tmp_dir: Path) -> Path:
     extract_to.mkdir(parents=True, exist_ok=True)
     if sys.platform == "darwin":
         # ditto preserva fedelmente symlink interni ai framework e permessi eseguibili POSIX
-        res = subprocess.run(["/usr/bin/ditto", "-x", "-k", str(path), str(extract_to)], check=False)
-        if res.returncode == 0:
-            return extract_to
+        subprocess.run(["/usr/bin/ditto", "-x", "-k", str(path), str(extract_to)], check=True)
+        return extract_to
     import zipfile
 
     with zipfile.ZipFile(path, "r") as zf:
@@ -352,6 +334,9 @@ def apply_update(
     tmp_dir = Path(tempfile.mkdtemp(prefix="wattbike_update_"))
     download_path = tmp_dir / release.asset_name
     download_file(release.asset_url, download_path, on_progress=on_progress)
+    if release.asset_size and download_path.stat().st_size != release.asset_size:
+        download_path.unlink(missing_ok=True)
+        raise OSError("Dimensione del download diversa da quella della release.")
     lower = release.asset_name.lower()
 
     # Installer nativi (anche se il nome non combacia: magic xar!)
@@ -425,9 +410,6 @@ def _install_macos(current_exe: Path, payload: Path, status: Callable[[str], Non
     current_app = _macos_app_bundle(current_exe)
     if app is not None and current_app is not None:
         dest = current_app
-        apps_dest = Path("/Applications") / app.name
-        if str(current_app).startswith("/Applications") or apps_dest.exists():
-            dest = apps_dest
         sh = Path(tempfile.mkdtemp(prefix="wattbike_upd_")) / "update.sh"
         sh.write_text(
             f"""#!/bin/bash
