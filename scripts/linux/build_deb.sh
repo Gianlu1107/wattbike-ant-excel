@@ -104,7 +104,12 @@ EOF
 chmod 755 "$PKG_ROOT/DEBIAN/prerm"
 
 mkdir -p "$OUT_DIR"
-OUT_DEB="$OUT_DIR/WattbikeLogger-linux-x64.deb"
+case "$ARCH_DEB" in
+  amd64) ARCH_LABEL=x64 ;;
+  arm64) ARCH_LABEL=arm64 ;;
+  *) ARCH_LABEL="$ARCH_DEB" ;;
+esac
+OUT_DEB="$OUT_DIR/WattbikeLogger-linux-${ARCH_LABEL}.deb"
 dpkg-deb --root-owner-group --build "$PKG_ROOT" "$OUT_DEB"
 ls -lh "$OUT_DEB"
 echo "Creato: $OUT_DEB"

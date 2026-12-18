@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import time
+from datetime import datetime
 from typing import Any
 
 from .recorder import make_row
@@ -11,9 +12,13 @@ from .recorder import make_row
 
 def generate_demo_rows(seconds: float = 30.0, hz: float = 4.0, device_id: int = 9999) -> list[dict[str, Any]]:
     """Simula ~4 Hz di pagine standard_power come una Wattbike ideale."""
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("seconds must be finite and non-negative")
+    if not math.isfinite(hz) or hz <= 0:
+        raise ValueError("hz must be finite and positive")
     started = time.time()
     rows: list[dict[str, Any]] = []
-    n = max(1, int(seconds * hz))
+    n = math.ceil(seconds * hz)
     event = 0
     accum = 0
 
@@ -47,6 +52,7 @@ def generate_demo_rows(seconds: float = 30.0, hz: float = 4.0, device_id: int = 
             device_type=11,  # PowerMeter
         )
         row["elapsed_s"] = round(t, 3)
+        row["timestamp_iso"] = datetime.fromtimestamp(started + t).isoformat(timespec="milliseconds")
         rows.append(row)
 
     return rows

@@ -38,7 +38,9 @@ def _parse_ant_id_from_name(name: str) -> int | None:
     if not m:
         return None
     try:
-        return int(m.group(1))
+        # Wattbike names may include more digits than the 16-bit ANT ID.
+        value = int(m.group(1)[-5:])
+        return value if 0 < value <= 65535 else None
     except ValueError:
         return None
 
@@ -304,6 +306,7 @@ class BleWattbikeSession:
         self._started_at = time.time()
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._task: asyncio.Task | None = None
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._error: str | None = None
@@ -322,19 +325,25 @@ class BleWattbikeSession:
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
-            return
+            if self.connected and not self._stop.is_set():
+                return
+            raise RuntimeError("Bluetooth già in avvio o arresto")
+        self.resolved_device_id = None
+        self.resolved_address = None
+        self.resolved_name = None
         self._stop.clear()
         self._ready.clear()
         self._error = None
         self._thread = threading.Thread(target=self._thread_main, daemon=True, name="ble-wattbike")
         self._thread.start()
-        self._ready.wait(timeout=25.0)
-        if self._error and not self.connected:
-            raise RuntimeError(self._error)
+        if not self._ready.wait(timeout=45.0) or not self.connected:
+            error = self._error or "Timeout o avvio BLE annullato"
+            self.stop()
+            raise RuntimeError(error)
 
-    def begin_capture(self) -> None:
+    def begin_capture(self, started_at: float | None = None) -> None:
         with self._lock:
-            self._started_at = time.time()
+            self._started_at = time.time() if started_at is None else started_at
             self._crank_prev = None
             self._last_raw = None
             self._last_emit_mono = 0.0
@@ -346,27 +355,42 @@ class BleWattbikeSession:
         with self._lock:
             self.capturing = False
         self._stop.set()
-        if self._loop is not None:
-            self._loop.call_soon_threadsafe(lambda: None)
+        loop, task = self._loop, self._task
+        if loop is not None and task is not None:
+            try:
+                loop.call_soon_threadsafe(task.cancel)
+            except RuntimeError:  # loop already closed
+                pass
         if self._thread and self._thread.is_alive():
+            if self._thread is threading.current_thread():
+                return
             self._thread.join(timeout=5.0)
+            if self._thread.is_alive():
+                raise RuntimeError("Timeout arresto Bluetooth")
         self._thread = None
         self.connected = False
 
     def _thread_main(self) -> None:
         try:
             asyncio.run(self._async_main())
+        except asyncio.CancelledError:
+            pass
         except Exception as exc:
-            self._error = str(exc)
-            self._status(f"BLE errore: {exc}")
+            self._error = str(exc) or type(exc).__name__
+            self._status(f"BLE errore: {self._error}")
         finally:
             self.connected = False
+            self._loop = None
+            self._task = None
             self._ready.set()
 
     async def _async_main(self) -> None:
         from bleak import BleakClient, BleakScanner
 
         self._loop = asyncio.get_running_loop()
+        self._task = asyncio.current_task()
+        if self._stop.is_set():
+            return
         addr = self.address
         name = None
         if not addr:
@@ -381,9 +405,10 @@ class BleWattbikeSession:
                             BleDeviceInfo(a, n, adv.rssi, _parse_ant_id_from_name(n))
                         )
                         break
+            if self.device_id:
+                devices = [d for d in devices if d.ant_device_id == self.device_id]
             if not devices:
-                self._error = "Nessuna Wattbike BLE trovata"
-                self._ready.set()
+                self._error = "Nessuna Wattbike BLE trovata" + (f" per ID {self.device_id}" if self.device_id else "")
                 return
             pick = devices[0]
             addr = pick.address
@@ -394,14 +419,11 @@ class BleWattbikeSession:
         self.resolved_address = addr
         self.resolved_name = name
 
-        def emit(row: dict[str, Any]) -> None:
-            with self._lock:
-                if not self.capturing:
-                    return
-            if self.on_row:
-                self.on_row(row)
-
         def on_csc(_handle: int, data: bytearray) -> None:
+            with self._lock:
+                update_csc(data)
+
+        def update_csc(data: bytearray) -> None:
             parsed = parse_csc_measurement(bytes(data))
             if "crank_revs" not in parsed or "crank_event_time" not in parsed:
                 return
@@ -414,6 +436,14 @@ class BleWattbikeSession:
                 self._last_cadence = cad
 
         def on_cpm(_handle: int, data: bytearray) -> None:
+            with self._lock:
+                if not self.capturing:
+                    return
+                row = update_cpm(data)
+            if row is not None and self.on_row:
+                self.on_row(row)
+
+        def update_cpm(data: bytearray) -> dict[str, Any] | None:
             raw = bytes(data)
             now = time.monotonic()
             decoded = parse_cycling_power_measurement(raw)
@@ -456,21 +486,16 @@ class BleWattbikeSession:
             did = self.device_id or self.resolved_device_id or 0
             self._last_raw = raw
             self._last_emit_mono = now
-            emit(
-                make_ble_row(
-                    device_id=did,
-                    raw=raw,
-                    started_at=self._started_at,
-                    decoded=decoded,
-                    event_count=int(ev),
-                )
+            return make_ble_row(
+                device_id=did,
+                raw=raw,
+                started_at=self._started_at,
+                decoded=decoded,
+                event_count=int(ev),
             )
 
         self._status(f"Connessione BLE a {addr}...")
         async with BleakClient(addr, timeout=20.0) as client:
-            self.connected = True
-            self._status("Bluetooth Wattbike connesso (CPS+CSC)")
-            self._ready.set()
             await client.start_notify(UUID_CPM, on_cpm)
             try:
                 await client.start_notify(UUID_CSC_MEAS, on_csc)
@@ -485,6 +510,9 @@ class BleWattbikeSession:
                 except Exception:
                     pass
 
+            self.connected = True
+            self._status("Bluetooth Wattbike connesso (CPS)")
+            self._ready.set()
             while not self._stop.is_set():
                 if not client.is_connected:
                     self._error = "BLE disconnesso"

@@ -53,6 +53,8 @@ def _decode_payload(
 ) -> dict[str, Any]:
     """Decodifica pagine power (0x10/0x12) e FE-C trainer power (0x19)."""
     b = bytes(data[:8])
+    if len(b) != 8:
+        raise ValueError("ANT+ payload must contain at least 8 bytes")
     page = b[0]
     out: dict[str, Any] = {
         "page": page,
@@ -73,10 +75,10 @@ def _decode_payload(
         pedal = b[2]
         out["event_count"] = b[1]
         out["cadence_rpm"] = None if cadence == 255 else cadence
-        out["instantaneous_power_w"] = power
-        out["average_power_w"] = power  # istantanea; media accumulata richiede storico
+        out["instantaneous_power_w"] = None if power == 0xFFFF else power
+        out["average_power_w"] = out["instantaneous_power_w"]  # media accumulata richiede storico
         out["pedal_power_byte"] = pedal
-        if pedal != 0xFF and (pedal & 0x80):
+        if out["instantaneous_power_w"] is not None and (pedal & 0x80) and (pedal & 0x7F) <= 100:
             percent = pedal & 0x7F
             right = int((power * percent) / 100)
             out["right_power_w"] = right
@@ -92,8 +94,10 @@ def _decode_payload(
         out["event_count"] = b[1]
         cadence = b[2]
         out["cadence_rpm"] = None if cadence == 255 else cadence
-        out["average_power_w"] = b[3] + (b[4] << 8)
-        out["instantaneous_power_w"] = b[5] + ((b[6] & 0x0F) << 8)
+        # FE-C bytes 3–4 are accumulated power, not average power.
+        power = b[5] + ((b[6] & 0x0F) << 8)
+        out["instantaneous_power_w"] = None if power == 0xFFF else power
+        out["average_power_w"] = out["instantaneous_power_w"]
         page_name = "fe_trainer_power"
     else:
         if device_type == DeviceType.FitnessEquipment.value:
@@ -146,17 +150,25 @@ def filter_metric_rows(
     Se dedupe_events: scarta ritrasmissioni ANT dello stesso event_count.
     """
     out: list[dict[str, Any]] = []
-    seen: set[tuple[Any, Any, Any]] = set()
+    last_events: dict[tuple[Any, ...], Any] = {}
     for row in rows:
         if not row_has_metrics(row):
             continue
-        if dedupe_events:
-            key = (row.get("device_id"), row.get("page"), row.get("event_count"))
-            if key in seen:
-                continue
-            seen.add(key)
+        if dedupe_events and _is_repeated_event(row, last_events):
+            continue
         out.append(row)
     return out
+
+
+def _is_repeated_event(row: dict[str, Any], last_events: dict[tuple[Any, ...], Any]) -> bool:
+    # ANT event_count is an 8-bit rolling counter; BLE samples may not have one.
+    event = row.get("event_count")
+    if row.get("source", "ant+") != "ant+" or event is None:
+        return False
+    stream = (row.get("device_id"), row.get("device_type"), row.get("page"))
+    repeated = last_events.get(stream) == event
+    last_events[stream] = event
+    return repeated
 
 
 def make_row(
@@ -262,16 +274,13 @@ class SessionRecorder:
         self.started_at = time.time()
         self.found_device_id: int | None = None
         self.packets_seen = 0
-        self._seen_events: set[tuple[Any, Any, Any]] = set()
+        self._last_events: dict[tuple[Any, ...], Any] = {}
 
     def _append(self, row: dict[str, Any]) -> None:
         if self.metrics_only and not row_has_metrics(row):
             return
-        if self.dedupe_events and row_has_metrics(row):
-            key = (row.get("device_id"), row.get("page"), row.get("event_count"))
-            if key in self._seen_events:
-                return
-            self._seen_events.add(key)
+        if self.dedupe_events and row_has_metrics(row) and _is_repeated_event(row, self._last_events):
+            return
         self.rows.append(row)
         self.packets_seen += 1
         if self.on_row:
@@ -371,6 +380,8 @@ class SessionRecorder:
             original_on_data = meter.on_data
 
             def on_data_with_raw(data) -> None:
+                if len(data) < 8:
+                    return
                 original_on_data(data)
                 decoded = _decode_payload(data, device_type=DeviceType.PowerMeter.value)
                 if decoded["page"] == 0x10:
@@ -432,9 +443,13 @@ class SessionRecorder:
             channel.set_search_timeout(0xFF)
 
             def on_data(data) -> None:
+                if len(data) < 8:
+                    return
                 device_id = self.device_id or 0
                 device_type: int | None = DeviceType.PowerMeter.value
-                if len(data) > 8:
+                if len(data) > 8 and data[8] & 0x80:
+                    if len(data) < 13:
+                        return
                     device_id = data[9] + (data[10] << 8)
                     device_type = data[11]
                     if device_type not in INTERESTING_DEVICE_TYPES:
@@ -480,9 +495,6 @@ class SessionRecorder:
                 node.start()
             except KeyboardInterrupt:
                 print("\nInterrotto dall'utente, salvataggio...")
-        except Exception:
-            self._safe_stop(node)
-            raise
         finally:
             self._safe_stop(node)
         print_timing_stats(self.rows)

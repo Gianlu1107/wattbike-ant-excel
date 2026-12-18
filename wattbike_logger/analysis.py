@@ -64,37 +64,21 @@ class MultiPeakAnalysis:
 
 def _compute_torque_if_missing(row: dict[str, Any]) -> None:
     """Popola coppia e velocità angolare se mancanti ma potenza e cadenza sono presenti."""
-    tq = row.get("torque_nm")
-    w = row.get("angular_velocity_rad_s")
-    if tq not in (None, "") and w not in (None, ""):
-        return
+    pwr_val = _extract_metric_float(row.get("instantaneous_power_w"))
+    cad_val = _extract_metric_float(row.get("cadence_rpm"))
+    omega = _extract_metric_float(row.get("angular_velocity_rad_s"))
+    torque = _extract_metric_float(row.get("torque_nm"))
 
-    pwr = row.get("instantaneous_power_w")
-    cad = row.get("cadence_rpm")
-
-    try:
-        pwr_val = float(pwr) if pwr is not None else None
-    except (ValueError, TypeError):
-        pwr_val = None
-
-    try:
-        cad_val = float(cad) if cad is not None else None
-    except (ValueError, TypeError):
-        cad_val = None
-
-    if cad_val is not None:
-        if cad_val > 0:
-            omega = cad_val * (2.0 * math.pi / 60.0)
-            row["angular_velocity_rad_s"] = round(omega, 4)
-            if pwr_val is not None and omega > 0:
-                row["torque_nm"] = round(pwr_val / omega, 3)
-        else:
-            row["angular_velocity_rad_s"] = 0.0
-            if pwr_val == 0:
-                row["torque_nm"] = 0.0
-    elif pwr_val == 0:
+    if omega is None and cad_val is not None and cad_val >= 0:
+        omega = cad_val * (2.0 * math.pi / 60.0)
+        row["angular_velocity_rad_s"] = round(omega, 4)
+    if torque is None:
+        if omega is not None and omega > 0 and pwr_val is not None:
+            row["torque_nm"] = round(pwr_val / omega, 3)
+        elif pwr_val == 0:
+            row["torque_nm"] = 0.0
+    if omega is None and cad_val is None and pwr_val == 0:
         row["angular_velocity_rad_s"] = 0.0
-        row["torque_nm"] = 0.0
 
 
 def deduplicate_session_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -118,63 +102,36 @@ def deduplicate_session_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, A
                 row.get("event_count"),
                 row.get("raw_bytes_hex"),
             )
-            if key == last_ant_key and key != (None, None, None, None):
+            if key == last_ant_key and row.get("raw_bytes_hex") not in (None, ""):
                 continue
             last_ant_key = key
 
-        t_curr = row.get("elapsed_s")
-        try:
-            t_curr_val = float(t_curr) if t_curr is not None else None
-        except (ValueError, TypeError):
-            t_curr_val = None
-
-        try:
-            p_curr = int(row.get("instantaneous_power_w") or 0)
-        except (ValueError, TypeError):
-            p_curr = 0
-
-        try:
-            c_curr = int(row.get("cadence_rpm") or 0)
-        except (ValueError, TypeError):
-            c_curr = 0
+        t_curr_val = _extract_metric_float(row.get("elapsed_s"))
+        p_curr = _extract_metric_int(row.get("instantaneous_power_w"))
+        c_curr = _extract_metric_int(row.get("cadence_rpm")) or 0
 
         is_dup = False
         if t_curr_val is not None:
             for prev in reversed(clean[-16:]):
-                t_prev = prev.get("elapsed_s")
-                try:
-                    t_prev_val = float(t_prev) if t_prev is not None else None
-                except (ValueError, TypeError):
-                    t_prev_val = None
+                t_prev_val = _extract_metric_float(prev.get("elapsed_s"))
                 if t_prev_val is None:
                     continue
-                dt = t_curr_val - t_prev_val
+                dt = abs(t_curr_val - t_prev_val)
                 if dt > 0.45:
-                    break
+                    continue
 
-                try:
-                    p_prev = int(prev.get("instantaneous_power_w") or 0)
-                except (ValueError, TypeError):
-                    p_prev = 0
-
-                try:
-                    c_prev = int(prev.get("cadence_rpm") or 0)
-                except (ValueError, TypeError):
-                    c_prev = 0
+                p_prev = _extract_metric_int(prev.get("instantaneous_power_w"))
+                c_prev = _extract_metric_int(prev.get("cadence_rpm")) or 0
 
                 prev_src = prev.get("source", "ant+")
                 if src != prev_src:
-                    if p_curr > 0 and p_curr == p_prev:
+                    if p_curr is not None and p_curr > 0 and p_curr == p_prev:
                         if abs(c_curr - c_prev) <= 2 or c_curr == 0 or c_prev == 0:
                             # Arricchisci campi mancanti nel record precedente
-                            if prev.get("torque_nm") is None and row.get("torque_nm") is not None:
-                                prev["torque_nm"] = row["torque_nm"]
-                                prev["angular_velocity_rad_s"] = row.get("angular_velocity_rad_s")
-                            if (prev.get("left_power_w") is None or prev.get("right_power_w") is None) and (
-                                row.get("left_power_w") is not None and row.get("right_power_w") is not None
-                            ):
-                                prev["left_power_w"] = row["left_power_w"]
-                                prev["right_power_w"] = row["right_power_w"]
+                            for field in ("cadence_rpm", "torque_nm", "angular_velocity_rad_s", "left_power_w", "right_power_w"):
+                                if prev.get(field) in (None, "") and row.get(field) not in (None, ""):
+                                    prev[field] = row[field]
+                            _compute_torque_if_missing(prev)
                             is_dup = True
                             break
                     if p_curr == 0 and p_prev == 0 and dt < 0.22:
@@ -194,14 +151,15 @@ def deduplicate_session_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, A
 def _extract_metric_int(val: Any) -> int | None:
     try:
         return int(val) if val is not None and str(val).strip() != "" else None
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None
 
 
 def _extract_metric_float(val: Any) -> float | None:
     try:
-        return float(val) if val is not None and str(val).strip() != "" else None
-    except (ValueError, TypeError):
+        number = float(val)
+        return number if math.isfinite(number) else None
+    except (ValueError, TypeError, OverflowError):
         return None
 
 
@@ -260,7 +218,8 @@ def _analyze_single_sprint_segment(
     if t0 is None or t0 >= t_peak:
         t0 = max(0.0, round(t_peak - 0.25, 3))
 
-    t_app = max(0.001, round(t_peak - t0, 3))
+    # Se il picco è al primo campione (t=0), non inventare tempo trascorso.
+    t_app = max(0.0, round(t_peak - t0, 3))
 
     # Cadenza al picco di potenza (all'istante tx)
     cad_at_peak = _extract_metric_int(peak_row.get("cadence_rpm"))
@@ -366,13 +325,13 @@ def analyze_multi_peak(
     segments: list[list[dict[str, Any]]] = []
     seg_onsets: list[float] = []
 
-    if tabata_intervals:
+    if tabata_intervals is not None:
         for w_start, w_end in tabata_intervals:
             seg = [
                 r
                 for r in clean
                 if (t := _extract_metric_float(r.get("elapsed_s"))) is not None
-                and (w_start - 0.35) <= t <= (w_end + 0.35)
+                and w_start <= t < w_end
             ]
             if seg:
                 segments.append(seg)
@@ -380,20 +339,23 @@ def analyze_multi_peak(
     else:
         # Segmentazione dei picchi tramite valli di recupero (funziona sia con zeri che senza zeri)
         cur_seg: list[dict[str, Any]] = []
+        cur_onset = 0.0
         state = "IDLE"  # IDLE | SPRINT | RECOVERY
         seg_max_p = 0
         valley_min_p = 0
         last_valley_t: float | None = _extract_metric_float(clean[0].get("elapsed_s"))
 
         for r in clean:
-            p = _extract_metric_int(r.get("instantaneous_power_w")) or 0
+            p = _extract_metric_int(r.get("instantaneous_power_w"))
+            if p is None:
+                continue
             t_cur = _extract_metric_float(r.get("elapsed_s"))
 
             if state == "IDLE":
                 if p >= 40:
                     state = "SPRINT"
                     seg_max_p = p
-                    seg_onsets.append(last_valley_t if last_valley_t is not None else (t_cur or 0.0))
+                    cur_onset = last_valley_t if last_valley_t is not None else (t_cur or 0.0)
                     cur_seg = [r]
                 else:
                     if t_cur is not None:
@@ -407,6 +369,7 @@ def analyze_multi_peak(
                 if p <= recovery_thresh:
                     if cur_seg and seg_max_p >= 50:
                         segments.append(cur_seg)
+                        seg_onsets.append(cur_onset)
                     cur_seg = []
                     state = "RECOVERY"
                     valley_min_p = p
@@ -426,14 +389,15 @@ def analyze_multi_peak(
                     if p >= rebound_thresh:
                         state = "SPRINT"
                         seg_max_p = p
-                        seg_onsets.append(last_valley_t if last_valley_t is not None else (t_cur or 0.0))
+                        cur_onset = last_valley_t if last_valley_t is not None else (t_cur or 0.0)
                         cur_seg = [r]
 
         if cur_seg and seg_max_p >= 50:
             segments.append(cur_seg)
+            seg_onsets.append(cur_onset)
 
-    # Se non ci sono state file di zeri ma ci sono dati, prendi l'intera sessione come unico segmento
-    if not segments:
+    # Il fallback è valido solo per la rilevazione automatica, non per finestre esplicite.
+    if not segments and tabata_intervals is None:
         segments = [clean]
         seg_onsets = [_extract_metric_float(clean[0].get("elapsed_s")) or 0.0]
 
@@ -446,7 +410,12 @@ def analyze_multi_peak(
             peaks.append(pm)
 
     if not peaks:
-        return MultiPeakAnalysis(rows_count=len(clean))
+        times = [t for r in clean if (t := _extract_metric_float(r.get("elapsed_s"))) is not None]
+        return MultiPeakAnalysis(
+            rows_count=len(clean),
+            session_duration=round(max(times) - min(times), 3) if times else 0.0,
+            athlete_weight_kg=athlete_weight_kg,
+        )
 
     # Sprint 1 (n1) è il riferimento base per il calcolo della decadenza
     p1 = peaks[0]

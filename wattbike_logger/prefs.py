@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
+import tempfile
 from typing import Any
 
 from .drivers import _app_data_dir
@@ -14,20 +16,32 @@ def _prefs_path() -> Path:
 
 
 def load_prefs() -> dict[str, Any]:
-    path = _prefs_path()
-    if not path.is_file():
-        return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_prefs_path().read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
 
 def save_prefs(updates: dict[str, Any]) -> None:
-    data = load_prefs()
-    data.update(updates)
-    _prefs_path().write_text(json.dumps(data, indent=2), encoding="utf-8")
+    temporary: Path | None = None
+    try:
+        data = load_prefs()
+        data.update(updates)
+        path = _prefs_path()
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as fh:
+            temporary = Path(fh.name)
+            json.dump(data, fh, indent=2, allow_nan=False)
+        temporary.replace(path)
+    except (OSError, ValueError, TypeError):
+        # Preferences are optional; a read-only or unavailable disk must not block the GUI.
+        pass
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def get_device_id_pref(default: int = 0) -> int:
@@ -35,7 +49,7 @@ def get_device_id_pref(default: int = 0) -> int:
     raw = load_prefs().get("device_id", default)
     try:
         return int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -59,17 +73,17 @@ def get_athlete_weight_pref(default: float = 75.0) -> float:
     raw = load_prefs().get("athlete_weight", default)
     try:
         val = float(raw)
-        return val if val > 0 else default
-    except (TypeError, ValueError):
+        return val if math.isfinite(val) and val > 0 else default
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
 def set_athlete_weight_pref(weight: float) -> None:
     try:
         val = round(float(weight), 1)
-        if val > 0:
+        if math.isfinite(val) and val > 0:
             save_prefs({"athlete_weight": val})
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         pass
 
 
@@ -79,15 +93,15 @@ def get_tabata_prefs() -> tuple[bool, int, int, int]:
     enabled = bool(p.get("tabata_enabled", True))
     try:
         work_s = max(1, int(p.get("tabata_work_s", 6)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         work_s = 6
     try:
         rest_s = max(1, int(p.get("tabata_rest_s", 24)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         rest_s = 24
     try:
         rounds = max(1, int(p.get("tabata_rounds", 7)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         rounds = 7
     return enabled, work_s, rest_s, rounds
 

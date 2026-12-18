@@ -17,7 +17,7 @@ if [[ -z "$APP" || ! -d "$APP" ]]; then
   exit 1
 fi
 
-osascript -e 'display dialog "Installo Wattbike Logger in Applicazioni.\n(Potrebbe chiedere la password di amministratore.)" buttons {"Annulla","Installa"} default button 2' >/dev/null || {
+osascript -e 'display dialog "Installo Wattbike Logger in Applicazioni.\n(Potrebbe chiedere la password di amministratore.)" buttons {"Annulla","Installa"} default button 2 cancel button 1' >/dev/null || {
   osascript -e 'tell application "Terminal" to close front window' >/dev/null 2>&1 || true
   exit 0
 }

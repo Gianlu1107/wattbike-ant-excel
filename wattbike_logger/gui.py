@@ -84,6 +84,12 @@ class WattbikeApp(tk.Tk):
 
         self._row_queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self._status_queue: queue.Queue[str] = queue.Queue()
+        self._ui_queue: queue.Queue[Any] = queue.Queue()
+        self._prep_complete = False
+        self._close_after_stop = False
+        self._prep_error: str | None = None
+        self._tabata_job: str | None = None
+        self._tabata_config: tuple[bool, int, int, int] | None = None
         self._session: LiveSession | None = None
         self._recording = False
         self._countdown_job: str | None = None
@@ -262,7 +268,7 @@ class WattbikeApp(tk.Tk):
         file_menu.add_command(label="Esci", command=self._on_close)
 
         # Modalità Test
-        test_menu = tk.Menu(menubar, tearoff=0)
+        self.test_menu = test_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Modalità Test", menu=test_menu)
         test_menu.add_radiobutton(
             label="Picco Singolo",
@@ -405,12 +411,13 @@ class WattbikeApp(tk.Tk):
 
         # 2b. Barra Timer Tabata (visibile in modalità Picco Multiplo)
         self.tabata_bar = ttk.LabelFrame(self, text=" Timer Tabata Integrato (Picco Multiplo) ", padding=(8, 4))
-        ttk.Checkbutton(
+        self.chk_tabata = ttk.Checkbutton(
             self.tabata_bar,
             text="Usa Timer Tabata",
             variable=self.var_tabata_enabled,
             command=self._on_tabata_cfg_changed,
-        ).pack(side=tk.LEFT, padx=(4, 12))
+        )
+        self.chk_tabata.pack(side=tk.LEFT, padx=(4, 12))
 
         ttk.Label(self.tabata_bar, text="Lavoro (s):", font=_UI_FONT_BOLD).pack(side=tk.LEFT, padx=(0, 4))
         self.ent_tab_work = ttk.Entry(self.tabata_bar, textvariable=self.var_tabata_work, width=5)
@@ -810,7 +817,7 @@ class WattbikeApp(tk.Tk):
     def _get_athlete_weight(self) -> float | None:
         try:
             val = float(self.var_weight.get().replace(",", ".").strip())
-            return val if val > 0 else None
+            return val if math.isfinite(val) and val > 0 else None
         except (AttributeError, ValueError):
             return None
 
@@ -1156,7 +1163,13 @@ class WattbikeApp(tk.Tk):
 
     def _update_start_enabled(self) -> None:
         can = self._stick_ready or (bool(self.var_ble.get()) and self._ble_ready)
-        self.btn_start.configure(state=tk.NORMAL if (can and not self._busy and not self._recording) else tk.DISABLED)
+        idle = not self._busy and not self._recording
+        self.btn_start.configure(state=tk.NORMAL if (can and idle) else tk.DISABLED)
+        for control in (self.btn_open, self.btn_export, self.btn_drivers, self.rb_single, self.rb_multi, self.chk_ble):
+            control.configure(state=tk.NORMAL if idle else tk.DISABLED)
+        self.test_menu.entryconfigure(0, state=tk.NORMAL if idle else tk.DISABLED)
+        self.test_menu.entryconfigure(1, state=tk.NORMAL if idle else tk.DISABLED)
+        self._on_tabata_cfg_changed(save=False)
         if hasattr(self, "btn_clear"):
             self.btn_clear.configure(state=tk.NORMAL if (not self._busy and not self._recording) else tk.DISABLED)
         if hasattr(self, "_ant_light"):
@@ -1178,7 +1191,15 @@ class WattbikeApp(tk.Tk):
                 self._on_live_row(row)
         except queue.Empty:
             pass
-        self.after(80, self._poll_queues)
+        # Worker threads never schedule Tcl callbacks directly.
+        try:
+            while True:
+                callback = self._ui_queue.get_nowait()
+                callback()
+        except queue.Empty:
+            pass
+        finally:
+            self.after(80, self._poll_queues)
 
     def _on_live_row(self, row: dict[str, Any]) -> None:
         pwr = row.get("instantaneous_power_w")
@@ -1288,6 +1309,7 @@ class WattbikeApp(tk.Tk):
         self._power_sum = 0.0
         self._t0 = None
         self._session_saved = False
+        self._tabata_intervals = None
 
         self.lbl_power.configure(text="— W")
         self.lbl_cadence.configure(text="— rpm")
@@ -1310,8 +1332,16 @@ class WattbikeApp(tk.Tk):
             messagebox.showerror("Device ID", "Il Device ID deve essere un numero intero (0 = qualsiasi).")
             return
 
+        if not 0 <= device_id <= 65535:
+            messagebox.showerror("Device ID", "Il Device ID deve essere compreso tra 0 e 65535.")
+            return
+        if self._last_rows and not self._session_saved and not messagebox.askyesno(
+            "Nuova sessione", "La sessione corrente non è salvata. Sostituirla?", parent=self
+        ):
+            return
         set_device_id_pref(device_id)
         self._busy = True
+        self._update_start_enabled()
         self.btn_start.configure(state=tk.DISABLED)
         self.btn_stop.configure(state=tk.DISABLED)
         self.btn_clear.configure(state=tk.DISABLED)
@@ -1341,9 +1371,13 @@ class WattbikeApp(tk.Tk):
         self.notebook.select(self.tab_live)
 
         def on_device(dev_id: int, type_name: str) -> None:
-            self.after(0, lambda: self._on_device_found(dev_id, type_name))
+            self._ui_queue.put(lambda: self._on_device_found(dev_id, type_name))
 
-        self._session = LiveSession(
+        self._prep_complete = False
+        self._prep_error = None
+        self._tabata_config = self._get_tabata_cfg()
+        self._tabata_intervals = None
+        self._session = session = LiveSession(
             device_id=device_id,
             mode="scan",
             on_row=lambda r: self._row_queue.put(r),
@@ -1354,12 +1388,16 @@ class WattbikeApp(tk.Tk):
 
         def prep() -> None:
             try:
-                assert self._session is not None
-                self._session.open_stick()
+                session.open_stick()
                 self._status_queue.put("Radio OK — countdown")
             except Exception as exc:
-                self._status_queue.put(f"Errore ANT+/BLE: {exc}")
-                self.after(0, lambda: self._abort_start(str(exc)))
+                self._prep_error = str(exc) or type(exc).__name__
+                try:
+                    session.stop()
+                except Exception:
+                    pass
+            finally:
+                self._prep_complete = True
 
         threading.Thread(target=prep, daemon=True, name="ant-prep").start()
         self._countdown_left = 3
@@ -1372,6 +1410,7 @@ class WattbikeApp(tk.Tk):
         self.lbl_countdown.configure(text="")
         self.ent_device.configure(state=tk.NORMAL)
         self.btn_stop.configure(state=tk.DISABLED)
+        self._session = None
         self._busy = False
         self._update_start_enabled()
         messagebox.showerror(
@@ -1391,14 +1430,20 @@ class WattbikeApp(tk.Tk):
 
     def _begin_recording(self) -> None:
         self._countdown_job = None
-        if self._session is None or not self._session.is_ready:
-            if self._session and self._session.last_error:
-                self._abort_start(self._session.last_error)
-                return
+        if not self._prep_complete:
             self.lbl_countdown.configure(text="…")
             self._countdown_job = self.after(300, self._begin_recording)
             return
-        self._session.begin_capture()
+        if self._prep_error or self._session is None or not self._session.is_ready:
+            self._abort_start(self._prep_error or "Radio non disponibile")
+            return
+        try:
+            self._session.begin_capture()
+        except Exception as exc:
+            self._recording = True
+            self._on_stop()
+            messagebox.showerror("Radio", str(exc))
+            return
         self._recording = True
         self._busy = False
         self.btn_stop.configure(state=tk.NORMAL)
@@ -1421,23 +1466,26 @@ class WattbikeApp(tk.Tk):
             n = 7
         return enabled, w, r, n
 
-    def _on_tabata_cfg_changed(self) -> None:
+    def _on_tabata_cfg_changed(self, *, save: bool = True) -> None:
         _, w, r, n = self._get_tabata_cfg()
         enabled = bool(self.var_tabata_enabled.get())
-        set_tabata_prefs(enabled, w, r, n)
+        if save:
+            set_tabata_prefs(enabled, w, r, n)
+        idle = not self._busy and not self._recording
+        self.chk_tabata.configure(state=tk.NORMAL if idle else tk.DISABLED)
         total_s = n * w + max(0, n - 1) * r
         if hasattr(self, "lbl_tabata_total"):
             self.lbl_tabata_total.configure(
                 text=f"Totale: {total_s // 60:02d}:{total_s % 60:02d} ({n} picchi)"
             )
-        state = tk.NORMAL if enabled else tk.DISABLED
+        state = tk.NORMAL if enabled and idle else tk.DISABLED
         for ent in ("ent_tab_work", "ent_tab_rest", "ent_tab_rounds"):
             w_ent = getattr(self, ent, None)
             if w_ent:
                 w_ent.configure(state=state)
 
     def _start_tabata_timer(self) -> None:
-        enabled, w, r, n = self._get_tabata_cfg()
+        enabled, w, r, n = self._tabata_config or self._get_tabata_cfg()
         if not enabled:
             self._tabata_active = False
             self._tabata_intervals = None
@@ -1456,7 +1504,8 @@ class WattbikeApp(tk.Tk):
         if not self._tabata_active or not self._recording or self._tabata_t0 is None:
             return
 
-        _, w, r, n = self._get_tabata_cfg()
+        self._tabata_job = None
+        _, w, r, n = self._tabata_config or self._get_tabata_cfg()
         elapsed = time.monotonic() - self._tabata_t0
         cycle = w + r
         total_s = n * w + max(0, n - 1) * r
@@ -1470,7 +1519,7 @@ class WattbikeApp(tk.Tk):
             except Exception:
                 pass
             self._tabata_active = False
-            self.after(200, self._on_stop)
+            self._tabata_job = self.after(200, self._on_stop)
             return
 
         round_idx = min(n - 1, int(elapsed // cycle))
@@ -1495,9 +1544,12 @@ class WattbikeApp(tk.Tk):
             except Exception:
                 pass
 
-        self.after(200, self._tick_tabata)
+        self._tabata_job = self.after(200, self._tick_tabata)
 
     def _stop_tabata_timer(self) -> None:
+        if self._tabata_job is not None:
+            self.after_cancel(self._tabata_job)
+            self._tabata_job = None
         self._tabata_active = False
         if hasattr(self, "tabata_live_frame"):
             self.tabata_live_frame.pack_forget()
@@ -1507,6 +1559,8 @@ class WattbikeApp(tk.Tk):
             return
         self._stop_tabata_timer()
         self._recording = False
+        self._busy = True
+        self._update_start_enabled()
         self.btn_stop.configure(state=tk.DISABLED)
         self.lbl_countdown.configure(text="Salvataggio…")
         session = self._session
@@ -1519,27 +1573,31 @@ class WattbikeApp(tk.Tk):
                     rows = session.stop()
                 except Exception as exc:
                     self._status_queue.put(f"Stop con errore: {exc}")
-            self.after(0, lambda: self._after_stop(rows))
+            self._ui_queue.put(lambda: self._after_stop(rows))
 
         threading.Thread(target=worker, daemon=True, name="ant-stop").start()
 
     def _after_stop(self, rows: list[dict[str, Any]]) -> None:
         self.ent_device.configure(state=tk.NORMAL)
         self.lbl_countdown.configure(text="")
-        self._update_start_enabled()
+        try:
+            if not rows:
+                self._set_status("Nessun dato registrato")
+                messagebox.showinfo("Sessione", "Nessun pacchetto ricevuto: file non creato.")
+                return
 
-        if not rows:
-            self._set_status("Nessun dato registrato")
-            messagebox.showinfo("Sessione", "Nessun pacchetto ricevuto: file non creato.")
-            return
-
-        clean = deduplicate_session_rows(rows)
-        self._last_rows = clean
-
-        self._update_analysis(clean)
-        self._session_saved = True
-        self.notebook.select(self.tab_report)
-        self._prompt_save_session(clean)
+            clean = deduplicate_session_rows(rows)
+            self._last_rows = clean
+            self._session_saved = False
+            self._update_analysis(clean)
+            self.notebook.select(self.tab_report)
+            self._prompt_save_session(clean)
+        finally:
+            self._busy = False
+            self._update_start_enabled()
+            if self._close_after_stop:
+                self._close_after_stop = False
+                self.after_idle(self._on_close)
 
     def _prompt_save_session(self, rows: list[dict[str, Any]]) -> None:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -1579,7 +1637,10 @@ class WattbikeApp(tk.Tk):
             else:
                 if out.suffix.lower() != ".xlsx":
                     out = out.with_suffix(".xlsx")
-                write_xlsx(out, rows, meta=meta, mode=mode, athlete_weight_kg=w)
+                if self._tabata_intervals is not None:
+                    meta["tabata_intervals_json"] = json.dumps(self._tabata_intervals)
+                write_xlsx(out, rows, meta=meta, mode=mode, athlete_weight_kg=w, tabata_intervals=self._tabata_intervals)
+                self._session_saved = True
                 csv_path = out.with_suffix(".csv")
                 if messagebox.askyesno("CSV", "Vuoi salvare anche il file CSV accanto al file Excel?"):
                     write_csv(csv_path, rows)
@@ -1716,10 +1777,17 @@ class WattbikeApp(tk.Tk):
 
     def _on_open_file(self) -> None:
         """Carica un file CSV o Excel precedentemente registrato per visualizzarne l'analisi."""
+        if self._busy or self._recording:
+            return
+        if self._last_rows and not self._session_saved and not messagebox.askyesno(
+            "Apri sessione", "La sessione corrente non è salvata. Sostituirla?", parent=self
+        ):
+            return
         path = filedialog.askopenfilename(
+            parent=self,
             title="Apri file dati Wattbike",
             filetypes=[
-                ("File dati", "*.csv *.xlsx"),
+                ("File dati", ("*.csv", "*.xlsx")),
                 ("CSV", "*.csv"),
                 ("Excel", "*.xlsx"),
                 ("Tutti i file", "*"),
@@ -1730,6 +1798,7 @@ class WattbikeApp(tk.Tk):
 
         file_path = Path(path)
         rows: list[dict[str, Any]] = []
+        intervals = None
 
         try:
             if file_path.suffix.lower() == ".csv":
@@ -1742,25 +1811,39 @@ class WattbikeApp(tk.Tk):
                 import openpyxl
 
                 wb = openpyxl.load_workbook(file_path, data_only=True)
-                sheet_name = "raw" if "raw" in wb.sheetnames else wb.sheetnames[0]
-                ws = wb[sheet_name]
-                header = [str(c.value) for c in ws[1]]
-                for row_cells in ws.iter_rows(min_row=2, values_only=True):
-                    r_dict = {header[i]: row_cells[i] for i in range(min(len(header), len(row_cells)))}
-                    if r_dict.get("elapsed_s") is not None:
-                        rows.append(r_dict)
+                try:
+                    sheet_name = "raw" if "raw" in wb.sheetnames else wb.sheetnames[0]
+                    ws = wb[sheet_name]
+                    header = [str(c.value) for c in ws[1]]
+                    for row_cells in ws.iter_rows(min_row=2, values_only=True):
+                        r_dict = {header[i]: row_cells[i] for i in range(min(len(header), len(row_cells)))}
+                        if r_dict.get("elapsed_s") is not None:
+                            rows.append(r_dict)
+                    if "meta" in wb.sheetnames:
+                        for key, value in wb["meta"].iter_rows(min_row=2, max_col=2, values_only=True):
+                            if key == "tabata_intervals_json":
+                                try:
+                                    parsed = [(float(a), float(b)) for a, b in json.loads(value)]
+                                    if all(math.isfinite(a) and math.isfinite(b) and 0 <= a < b for a, b in parsed):
+                                        intervals = parsed
+                                except (TypeError, ValueError, OverflowError):
+                                    pass
+                finally:
+                    wb.close()
 
             if not rows:
                 messagebox.showwarning("File vuoto", "Nessun dato valido trovato nel file.")
                 return
 
-            self.load_rows(rows, filename=file_path.name)
+            self.load_rows(rows, filename=file_path.name, tabata_intervals=intervals)
         except Exception as exc:
             messagebox.showerror("Errore apertura", f"Impossibile leggere il file:\n{exc}")
 
-    def load_rows(self, rows: list[dict[str, Any]], filename: str = "") -> None:
+    def load_rows(self, rows: list[dict[str, Any]], filename: str = "", *, tabata_intervals: list[tuple[float, float]] | None = None) -> None:
         """Carica un set di record di sessione, popolando grafici, metriche e report."""
         clean = deduplicate_session_rows(rows)
+        self._clear_previous_test()
+        self._tabata_intervals = tabata_intervals
         self._last_rows = clean
 
         self._power_hist.clear()
@@ -1798,12 +1881,16 @@ class WattbikeApp(tk.Tk):
             self._set_status(f"Aperto {filename} ({len(clean)} righe deduplicate)")
 
     def _on_export_excel(self) -> None:
+        if self._busy or self._recording:
+            return
         if not self._last_rows:
             messagebox.showinfo("Esporta", "Nessuna sessione in memoria da salvare.")
             return
         self._prompt_save_session(self._last_rows)
 
     def _on_export_csv(self) -> None:
+        if self._busy or self._recording:
+            return
         if not self._last_rows:
             messagebox.showinfo("Esporta", "Nessuna sessione in memoria da salvare.")
             return
@@ -1814,7 +1901,11 @@ class WattbikeApp(tk.Tk):
         )
         if not path:
             return
-        write_csv(Path(path), self._last_rows)
+        try:
+            write_csv(Path(path), self._last_rows)
+        except Exception as exc:
+            messagebox.showerror("Errore salvataggio", str(exc))
+            return
         self._session_saved = True
         messagebox.showinfo("Salvataggio", f"CSV salvato:\n{path}")
 
@@ -1856,7 +1947,7 @@ class WattbikeApp(tk.Tk):
 
             self._status_queue.put("Preparazione driver ANT+…")
             st = prepare_plug_and_play(on_status=lambda s: self._status_queue.put(s))
-            self.after(0, lambda: self._after_bootstrap(st, open_zadig_fallback))
+            self._ui_queue.put(lambda: self._after_bootstrap(st, open_zadig_fallback))
 
         threading.Thread(target=worker, daemon=True, name="ant-boot").start()
 
@@ -1872,6 +1963,8 @@ class WattbikeApp(tk.Tk):
         self._run_driver_repair(open_zadig_fallback, silent=False)
 
     def _run_driver_repair(self, open_zadig_fallback: Any, *, silent: bool) -> None:
+        if self._busy or self._recording:
+            return
         self._show_driver_log(clear=True)
         self._driver_logging = True
         self._busy = True
@@ -1882,7 +1975,7 @@ class WattbikeApp(tk.Tk):
             from .drivers import ensure_drivers
 
             res = ensure_drivers(on_status=lambda s: self._status_queue.put(s))
-            self.after(0, lambda: self._after_driver_install(res, open_zadig_fallback, silent=silent))
+            self._ui_queue.put(lambda: self._after_driver_install(res, open_zadig_fallback, silent=silent))
 
         threading.Thread(target=worker, daemon=True, name="driver-repair").start()
 
@@ -1910,7 +2003,7 @@ class WattbikeApp(tk.Tk):
                             return
                     self._apply_driver_status(st, announce=False)
 
-                self.after(0, apply)
+                self._ui_queue.put(apply)
 
             threading.Thread(target=worker, daemon=True, name="ant-poll").start()
 
@@ -1935,7 +2028,7 @@ class WattbikeApp(tk.Tk):
                             if found and not self._recording and not self.lbl_detected.cget("text"):
                                 self.lbl_detected.configure(text=f"BLE: {found[0].name}")
 
-                        self.after(0, apply_ble)
+                        self._ui_queue.put(apply_ble)
                     except Exception:
                         pass
 
@@ -1963,11 +2056,13 @@ class WattbikeApp(tk.Tk):
         def worker() -> None:
             info = check_latest_release()
             if info:
-                self.after(0, lambda: self._prompt_update(info))
+                self._ui_queue.put(lambda: self._prompt_update(info))
 
         threading.Thread(target=worker, daemon=True, name="update-check").start()
 
     def _prompt_update(self, info: Any) -> None:
+        if self._busy or self._recording or (self._last_rows and not self._session_saved):
+            return
         if frozen_executable() is None:
             return
         if not messagebox.askyesno(
@@ -1984,24 +2079,29 @@ class WattbikeApp(tk.Tk):
             try:
                 apply_update(info, on_status=lambda s: self._status_queue.put(s))
             except Exception as exc:
-                def fail() -> None:
-                    messagebox.showerror("Aggiornamento", f"Aggiornamento fallito:\n{exc}")
+                def fail(err: str = str(exc)) -> None:
+                    messagebox.showerror("Aggiornamento", f"Aggiornamento fallito:\n{err}")
                     self._busy = False
                     self._update_start_enabled()
 
-                self.after(0, fail)
+                self._ui_queue.put(fail)
 
         threading.Thread(target=worker, daemon=True, name="update-apply").start()
 
     def _on_close(self) -> None:
+        if self._busy:
+            messagebox.showinfo("Esci", "Attendi la conclusione dell'operazione in corso.", parent=self)
+            return
         if self._recording:
-            if not messagebox.askyesno("Esci", "Registrazione in corso. Fermare e uscire?"):
-                return
-            if self._session:
-                try:
-                    self._session.stop()
-                except Exception:
-                    pass
+            if messagebox.askyesno("Esci", "Registrazione in corso. Fermare e salvare la sessione?", parent=self):
+                self._close_after_stop = True
+                self._on_stop()
+            return
+        if self._last_rows and not self._session_saved and not messagebox.askyesno(
+            "Esci", "La sessione corrente non è salvata. Uscire comunque?", parent=self
+        ):
+            return
+        self._stop_tabata_timer()
         self.destroy()
 
 

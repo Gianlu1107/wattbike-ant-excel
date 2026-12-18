@@ -6,6 +6,6 @@ if [[ -f .venv/bin/activate ]]; then
   source .venv/bin/activate
 fi
 if [[ $# -eq 0 ]]; then
-  exec python -m wattbike_logger gui
+  exec python3 -m wattbike_logger gui
 fi
-exec python -m wattbike_logger "$@"
+exec python3 -m wattbike_logger "$@"

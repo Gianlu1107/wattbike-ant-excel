@@ -3,7 +3,7 @@
     <title>Wattbike Logger</title>
     <organization>com.gianlu</organization>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
-    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
     <welcome file="Welcome.html" mime-type="text/html"/>
     <license file="License.txt" mime-type="text/plain"/>
     <conclusion file="Conclusion.html" mime-type="text/html"/>

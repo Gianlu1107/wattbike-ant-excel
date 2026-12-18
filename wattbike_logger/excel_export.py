@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -41,12 +42,14 @@ def _build_analysis_sheet(
     rows: list[dict[str, Any]],
     mode: str = "single",
     athlete_weight_kg: float | None = None,
+    tabata_intervals: list[tuple[float, float]] | None = None,
 ) -> None:
     """Crea e popola il foglio 'analisi' con i risultati sportivi dei picchi."""
     analysis = analyze_session(
         rows,
         mode="multi" if mode == "multi" else "single",
         athlete_weight_kg=athlete_weight_kg,
+        tabata_intervals=tabata_intervals,
     )
     ws = wb.create_sheet("analisi", 0)  # primo foglio visibile
 
@@ -110,7 +113,7 @@ def _build_analysis_sheet(
         ws[f"A{ws.max_row}"].font = sec_font
 
         summary_rows = [
-            ("Picchi totali rilevati (separati da zero):", analysis.total_peaks),
+            ("Picchi totali rilevati:", analysis.total_peaks),
             ("Potenza Picco Massima Assoluta (P_peak_max):", f"{analysis.max_power_peak} W"),
             ("Potenza Media dei Picchi:", f"{analysis.average_power_peak:.1f} W"),
             ("Potenza Relativa Media (W/kg):", f"{analysis.watts_per_kg:.1f} W/kg" if analysis.watts_per_kg else "—"),
@@ -169,8 +172,8 @@ def _build_analysis_sheet(
                 pk.t_app,
                 pk.power_peak,
                 w_kg_val,
-                pk.cadence_at_peak or "—",
-                pk.cadence_max or "—",
+                pk.cadence_at_peak if pk.cadence_at_peak is not None else "—",
+                pk.cadence_max if pk.cadence_max is not None else "—",
                 pk.torque_at_peak if pk.torque_at_peak is not None else "—",
                 dec_p_w,
                 dec_p_pct,
@@ -209,7 +212,7 @@ def _build_analysis_sheet(
                 pk.power_peak,
                 pk.decay_power_w,
                 f"{pk.decay_power_pct:.1f}%",
-                pk.cadence_at_peak or "—",
+                pk.cadence_at_peak if pk.cadence_at_peak is not None else "—",
                 pk.t_app,
             ])
             r = ws.max_row
@@ -241,7 +244,7 @@ def _build_analysis_sheet(
             ws.append([
                 rank,
                 f"Picco {pk.index}",
-                pk.cadence_max or "—",
+                pk.cadence_max if pk.cadence_max is not None else "—",
                 pk.decay_cad_rpm,
                 f"{pk.decay_cad_pct:.1f}%",
                 pk.power_peak,
@@ -268,6 +271,7 @@ def write_xlsx(
     meta: dict[str, Any] | None = None,
     mode: str = "single",
     athlete_weight_kg: float | None = None,
+    tabata_intervals: list[tuple[float, float]] | None = None,
 ) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -289,8 +293,15 @@ def write_xlsx(
         except (TypeError, ValueError):
             weight = None
 
+    try:
+        weight = float(weight) if weight is not None else None
+        if weight is not None and (not math.isfinite(weight) or weight <= 0):
+            weight = None
+    except (TypeError, ValueError, OverflowError):
+        weight = None
+
     # Foglio 1: Analisi Sportiva (Picco Singolo o Multiplo)
-    _build_analysis_sheet(wb, clean_rows, mode=mode, athlete_weight_kg=weight)
+    _build_analysis_sheet(wb, clean_rows, mode=mode, athlete_weight_kg=weight, tabata_intervals=tabata_intervals)
 
     # Foglio 2: Raw data
     ws = wb.create_sheet("raw")
@@ -316,10 +327,11 @@ def write_xlsx(
     meta_ws["B1"].font = header_font
     payload = {
         "exported_at": datetime.now().isoformat(timespec="seconds"),
-        "rows": count,
-        "mode_selected": mode,
         "note": "Dati ANT+ e/o Bluetooth LE (CPS) con watt, coppia e analisi picchi.",
         **(meta or {}),
+        "rows": count,
+        "mode_selected": mode,
+        "athlete_weight_kg": weight,
     }
     for key, value in payload.items():
         meta_ws.append([key, value])
