@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.3
+
+- **Picco Singolo:** il countdown attende il segnale Wattbike e la cattura parte allo zero, senza ritardo dopo il «VIA!».
+- **Picco Multiplo:** l'allenatore dà il «VIA!» manualmente; il timer Tabata parte insieme alla cattura.
+- **Stabilità:** avviso in caso di segnale assente, diagnostica USB meno invasiva e conservazione dei dati in caso di errore durante l'arresto della radio.
+- **Interfaccia:** colori delle schede Live e Report invertiti e reset condiviso delle due viste.
+
 ## 1.7.2
 
 - **UI Redesign Cosmetico**:

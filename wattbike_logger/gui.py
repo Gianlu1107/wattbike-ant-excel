@@ -89,9 +89,9 @@ class WattbikeApp(tk.Tk):
         self._row_queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self._status_queue: queue.Queue[str] = queue.Queue()
         self._ui_queue: queue.Queue[Any] = queue.Queue()
-        self._prep_complete = False
+        self._arming = False
+        self._armed = False
         self._close_after_stop = False
-        self._prep_error: str | None = None
         self._tabata_job: str | None = None
         self._tabata_config: tuple[bool, int, int, int] | None = None
         self._session: LiveSession | None = None
@@ -115,8 +115,9 @@ class WattbikeApp(tk.Tk):
         self._stick_ready = False
         self._ble_ready = False
         self._busy = False
-        self._driver_fix_attempted = False
         self._last_stick_present = False
+        self._ant_polling = False
+        self._ant_probing = True
         self._driver_logging = False
         self._ble_poll_tick = 0
         self._session_saved = False
@@ -188,10 +189,10 @@ class WattbikeApp(tk.Tk):
         style.configure("Toolbar.TButton", font=_UI_FONT, padding=(8, 4))
 
         style.configure("TNotebook", background=_WIN_BG, tabmargins=(0, 0, 0, 0), borderwidth=0)
-        style.configure("TNotebook.Tab", background=_WIN_BG, foreground=_MUTED,
+        style.configure("TNotebook.Tab", background=_ACCENT, foreground="white",
                         font=_UI_FONT_BOLD, padding=(18, 8), borderwidth=0)
-        style.map("TNotebook.Tab", background=[("selected", _ACCENT), ("active", "#e4ebe5")],
-                  foreground=[("selected", "white")])
+        style.map("TNotebook.Tab", background=[("selected", _PANEL_BG), ("active", "#0d5549")],
+                  foreground=[("selected", _INK)])
 
         # Controlli Radio / Check
         style.configure("TRadiobutton", background=_WIN_BG, foreground="#000000", font=_UI_FONT)
@@ -817,7 +818,7 @@ class WattbikeApp(tk.Tk):
         if selected == str(self.tab_report):
             rows = self._last_rows
             if not rows and self._session and self._session.rows:
-                rows = list(self._session.rows)
+                rows = self._session.snapshot_rows()
             if rows:
                 self._update_analysis(rows)
         elif selected == str(self.tab_live):
@@ -1252,7 +1253,10 @@ class WattbikeApp(tk.Tk):
     def _update_start_enabled(self) -> None:
         can = self._stick_ready or (bool(self.var_ble.get()) and self._ble_ready)
         idle = not self._busy and not self._recording
-        self.btn_start.configure(state=tk.NORMAL if (can and idle) else tk.DISABLED)
+        self.btn_start.configure(
+            text="VIA!" if self._armed else "Avvia test",
+            state=tk.NORMAL if (self._armed or (can and idle and not self._ant_probing)) else tk.DISABLED,
+        )
         for control in (self.btn_open, self.btn_export, self.btn_drivers, self.rb_single, self.rb_multi, self.chk_ble):
             control.configure(state=tk.NORMAL if idle else tk.DISABLED)
         self.test_menu.entryconfigure(0, state=tk.NORMAL if idle else tk.DISABLED)
@@ -1433,6 +1437,10 @@ class WattbikeApp(tk.Tk):
             if not ok:
                 return
 
+        self._reset_session_display()
+        self._set_status("Grafici e sessione puliti — pronto.")
+
+    def _reset_session_display(self) -> None:
         self._power_hist.clear()
         self._cad_hist.clear()
         self._power_peak_markers.clear()
@@ -1452,10 +1460,12 @@ class WattbikeApp(tk.Tk):
 
         self._clear_previous_test()
         self._redraw_plots()
-        self._set_status("Grafici e sessione puliti — pronto.")
 
     def _on_start(self) -> None:
-        if self._recording or self._busy:
+        if self._armed:
+            self._begin_recording()
+            return
+        if self._recording or self._busy or self._ant_probing:
             return
         raw_dev = self.var_device.get().strip()
         try:
@@ -1478,37 +1488,17 @@ class WattbikeApp(tk.Tk):
         self.btn_stop.configure(state=tk.DISABLED)
         self.btn_clear.configure(state=tk.DISABLED)
         self.ent_device.configure(state=tk.DISABLED)
-        self._session_saved = False
-
-        self._power_hist.clear()
-        self._cad_hist.clear()
-        self._power_peak_markers.clear()
-        self._cad_peak_markers.clear()
-        self._pkt_count = 0
-        self._power_sum = 0.0
-        self._t0 = None
-        self._clear_previous_test()
-        self._redraw_plots()
-
-        self.lbl_power.configure(text="— W")
-        self.lbl_cadence.configure(text="— rpm")
-        self.lbl_torque.configure(text="— Nm")
-        self.lbl_elapsed.configure(text="00:00")
-        self.lbl_avg.configure(text="—")
-        self.lbl_packets.configure(text="0")
         self.lbl_detected.configure(text="")
-        self.lbl_countdown.configure(text="3")
-        self._set_status("Countdown… preparazione radio")
+        self.lbl_countdown.configure(text="Preparazione radio…")
+        self._set_status("Attendi il VIA prima di partire.")
+        self._arming = True
 
         self.notebook.select(self.tab_live)
 
         def on_device(dev_id: int, type_name: str) -> None:
             self._ui_queue.put(lambda: self._on_device_found(dev_id, type_name))
 
-        self._prep_complete = False
-        self._prep_error = None
         self._tabata_config = self._get_tabata_cfg()
-        self._tabata_intervals = None
         self._session = session = LiveSession(
             device_id=device_id,
             mode="scan",
@@ -1519,68 +1509,97 @@ class WattbikeApp(tk.Tk):
         )
 
         def prep() -> None:
+            error = None
             try:
                 session.open_stick()
-                self._status_queue.put("Radio OK — countdown")
             except Exception as exc:
-                self._prep_error = str(exc) or type(exc).__name__
-                try:
-                    session.stop()
-                except Exception:
-                    pass
-            finally:
-                self._prep_complete = True
+                error = str(exc) or type(exc).__name__
+            self._ui_queue.put(lambda: self._after_radio_open(error))
 
         threading.Thread(target=prep, daemon=True, name="ant-prep").start()
-        self._countdown_left = 3
-        self._tick_countdown()
+
+    def _after_radio_open(self, error: str | None) -> None:
+        if error:
+            self._abort_start(error)
+            return
+        self.btn_stop.configure(text="Annulla", state=tk.NORMAL)
+        self._signal_deadline = time.monotonic() + 15
+        self._wait_for_signal()
 
     def _abort_start(self, err: str) -> None:
-        if self._countdown_job:
-            self.after_cancel(self._countdown_job)
-            self._countdown_job = None
+        self._arming = False
         self.lbl_countdown.configure(text="")
         self.ent_device.configure(state=tk.NORMAL)
-        self.btn_stop.configure(state=tk.DISABLED)
+        self.btn_stop.configure(text="Termina test", state=tk.DISABLED)
         self._session = None
         self._busy = False
         self._update_start_enabled()
+        self._set_status(f"Radio: {err}")
         messagebox.showerror(
             "Radio ANT+ / Bluetooth",
             f"Impossibile aprire la chiavetta o il Bluetooth:\n{err}\n\n"
             "Controlla che la chiavetta sia inserita, chiudi altre app e riprova.",
         )
 
-    def _tick_countdown(self) -> None:
-        if self._countdown_left > 0:
-            self.lbl_countdown.configure(text=str(self._countdown_left))
-            self._countdown_left -= 1
-            self._countdown_job = self.after(1000, self._tick_countdown)
-            return
-        self.lbl_countdown.configure(text="VIA!")
-        self._countdown_job = self.after(600, self._begin_recording)
+    def _wait_for_signal(self) -> None:
+        self._countdown_job = None
+        session = self._session
+        if not session or not session.is_ready or time.monotonic() >= self._signal_deadline:
+            self._stop_session(error=(session.last_error if session else None) or "Nessun segnale Wattbike ricevuto.")
+        elif session.signal_age > 3:
+            self.lbl_countdown.configure(text="In attesa della Wattbike — pedala piano")
+            self._countdown_job = self.after(150, self._wait_for_signal)
+        elif self.var_test_mode.get() == "multi":
+            self._armed = True
+            self.lbl_countdown.configure(text="Pronto — attendi il VIA dell’allenatore")
+            self._update_start_enabled()
+        else:
+            self._tick_countdown(3)
+
+    def _tick_countdown(self, left: int) -> None:
+        if left:
+            self.lbl_countdown.configure(text=str(left))
+            self._countdown_job = self.after(1000, lambda: self._tick_countdown(left - 1))
+        elif self._session and self._session.is_ready and self._session.signal_age > 3:
+            self._signal_deadline = time.monotonic() + 15
+            self._wait_for_signal()
+        else:
+            self._begin_recording()
 
     def _begin_recording(self) -> None:
         self._countdown_job = None
-        if not self._prep_complete:
-            self.lbl_countdown.configure(text="…")
-            self._countdown_job = self.after(300, self._begin_recording)
-            return
-        if self._prep_error or self._session is None or not self._session.is_ready:
-            self._abort_start(self._prep_error or "Radio non disponibile")
+        session = self._session
+        if not session or not session.is_ready:
+            self._stop_session(error=(session.last_error if session else None) or "Radio non disponibile")
             return
         try:
-            self._session.begin_capture()
+            self._tabata_t0 = session.begin_capture()
         except Exception as exc:
-            self._recording = True
-            self._on_stop()
-            messagebox.showerror("Radio", str(exc))
+            self._stop_session(error=str(exc) or type(exc).__name__)
             return
+        self._arming = self._armed = False
+        self._reset_session_display()
         self._recording = True
         self._busy = False
-        self.btn_stop.configure(state=tk.NORMAL)
-        self.lbl_countdown.configure(text="Registrazione in corso")
+        self._update_start_enabled()
+        self.btn_stop.configure(text="Termina test", state=tk.NORMAL)
+        self.lbl_countdown.configure(text="VIA! — Registrazione in corso")
         self._start_tabata_timer()
+        self._watch_recording_signal()
+
+    def _watch_recording_signal(self) -> None:
+        self._countdown_job = None
+        session = self._session
+        if not self._recording or session is None:
+            return
+        if not session.is_ready:
+            self._stop_session(error=session.last_error or "Radio disconnessa durante il test.")
+            return
+        if session.signal_age > 3:
+            self.lbl_countdown.configure(text="Registrazione attiva — segnale Wattbike assente")
+        else:
+            self.lbl_countdown.configure(text="VIA! — Registrazione in corso")
+        self._countdown_job = self.after(500, self._watch_recording_signal)
 
     def _get_tabata_cfg(self) -> tuple[bool, int, int, int]:
         enabled = bool(self.var_tabata_enabled.get()) and self.var_test_mode.get() == "multi"
@@ -1624,7 +1643,6 @@ class WattbikeApp(tk.Tk):
             return
 
         self._tabata_active = True
-        self._tabata_t0 = time.monotonic()
         self._tabata_last_phase = None
         self._tabata_intervals = [
             (float(i * (w + r)), float(i * (w + r) + w)) for i in range(n)
@@ -1687,32 +1705,49 @@ class WattbikeApp(tk.Tk):
             self.tabata_live_frame.pack_forget()
 
     def _on_stop(self) -> None:
-        if not self._recording:
-            return
+        if self._recording or self._arming:
+            self._stop_session()
+
+    def _stop_session(self, *, error: str | None = None) -> None:
+        was_recording = self._recording
+        self._arming = self._armed = False
+        if self._countdown_job is not None:
+            self.after_cancel(self._countdown_job)
+            self._countdown_job = None
         self._stop_tabata_timer()
         self._recording = False
         self._busy = True
         self._update_start_enabled()
         self.btn_stop.configure(state=tk.DISABLED)
-        self.lbl_countdown.configure(text="Salvataggio…")
+        self.lbl_countdown.configure(text="Arresto radio…")
         session = self._session
         self._session = None
 
         def worker() -> None:
             rows: list[dict[str, Any]] = []
+            stop_error = None
             if session is not None:
                 try:
                     rows = session.stop()
                 except Exception as exc:
-                    self._status_queue.put(f"Stop con errore: {exc}")
-            self._ui_queue.put(lambda: self._after_stop(rows))
+                    rows = session.snapshot_rows()
+                    stop_error = str(exc) or type(exc).__name__
+            self._ui_queue.put(lambda: self._after_stop(rows, was_recording, error or stop_error))
 
         threading.Thread(target=worker, daemon=True, name="ant-stop").start()
 
-    def _after_stop(self, rows: list[dict[str, Any]]) -> None:
+    def _after_stop(self, rows: list[dict[str, Any]], was_recording: bool, error: str | None) -> None:
         self.ent_device.configure(state=tk.NORMAL)
         self.lbl_countdown.configure(text="")
+        self.btn_stop.configure(text="Termina test")
         try:
+            if error:
+                self._set_status(f"Radio: {error}")
+                messagebox.showwarning("Radio", error, parent=self)
+            if not was_recording:
+                if not error:
+                    self._set_status("Test annullato.")
+                return
             if not rows:
                 self._set_status("Nessun dato registrato")
                 messagebox.showinfo("Sessione", "Nessun pacchetto ricevuto: file non creato.")
@@ -2130,12 +2165,22 @@ class WattbikeApp(tk.Tk):
             from .drivers import open_zadig_fallback, prepare_plug_and_play
 
             self._status_queue.put("Preparazione driver ANT+…")
-            st = prepare_plug_and_play(on_status=lambda s: self._status_queue.put(s))
-            self._ui_queue.put(lambda: self._after_bootstrap(st, open_zadig_fallback))
+            try:
+                st = prepare_plug_and_play(on_status=lambda s: self._status_queue.put(s))
+            except Exception as exc:
+                self._status_queue.put(f"Diagnostica ANT+: {exc}")
+                self._ui_queue.put(self._finish_ant_probe)
+            else:
+                self._ui_queue.put(lambda: self._after_bootstrap(st, open_zadig_fallback))
 
         threading.Thread(target=worker, daemon=True, name="ant-boot").start()
 
+    def _finish_ant_probe(self) -> None:
+        self._ant_probing = False
+        self._update_start_enabled()
+
     def _after_bootstrap(self, st: Any, open_zadig_fallback: Any) -> None:
+        self._ant_probing = False
         self._last_stick_present = bool(st.stick_present)
         self._apply_driver_status(st, announce=True)
         if st.stick_present and not (st.ok or st.accessible) and st.can_auto_install:
@@ -2147,7 +2192,7 @@ class WattbikeApp(tk.Tk):
         self._run_driver_repair(open_zadig_fallback, silent=False)
 
     def _run_driver_repair(self, open_zadig_fallback: Any, *, silent: bool) -> None:
-        if self._busy or self._recording:
+        if self._busy or self._recording or self._ant_probing:
             return
         self._show_driver_log(clear=True)
         self._driver_logging = True
@@ -2165,60 +2210,72 @@ class WattbikeApp(tk.Tk):
 
     def _poll_stick_presence(self) -> None:
         if not self._busy and not self._recording:
-            def worker() -> None:
-                from .drivers import diagnose
+            if not self._ant_polling and not self._ant_probing:
+                self._poll_ant_presence()
 
-                st = diagnose()
-
-                def apply() -> None:
-                    curr_present = bool(st.stick_present)
-                    if curr_present != self._last_stick_present:
-                        self._last_stick_present = curr_present
-                        if (
-                            curr_present
-                            and not (st.ok or st.accessible)
-                            and st.can_auto_install
-                            and not self._driver_fix_attempted
-                        ):
-                            self._driver_fix_attempted = True
-                            from .drivers import open_zadig_fallback
-
-                            self._run_driver_repair(open_zadig_fallback, silent=True)
-                            return
-                    self._apply_driver_status(st, announce=False)
-
-                self._ui_queue.put(apply)
-
-            threading.Thread(target=worker, daemon=True, name="ant-poll").start()
-
-            self._ble_poll_tick += 1
-            if not bool(self.var_ble.get()):
-                if self._ble_ready:
-                    self._ble_ready = False
-                    self._update_start_enabled()
-            elif self._ble_poll_tick % 6 == 1:
-                def ble_worker() -> None:
-                    try:
-                        from .ble_wattbike import bleak_available, discover_wattbikes_sync
-
-                        if not bleak_available():
-                            return
-                        found = discover_wattbikes_sync(timeout_s=2.0)
-
-                        def apply_ble() -> None:
-                            self._ble_ready = bool(found)
-                            self._update_start_enabled()
-                            self._update_radio_status_label()
-                            if found and not self._recording and not self.lbl_detected.cget("text"):
-                                self.lbl_detected.configure(text=f"BLE: {found[0].name}")
-
-                        self._ui_queue.put(apply_ble)
-                    except Exception:
-                        pass
-
-                threading.Thread(target=ble_worker, daemon=True, name="ble-poll").start()
+            self._poll_ble_presence()
 
         self.after(1000, self._poll_stick_presence)
+
+    def _poll_ant_presence(self) -> None:
+        self._ant_polling = True
+
+        def worker() -> None:
+            from .drivers import list_ant_sticks, windows_stick_present
+
+            try:
+                present = bool(list_ant_sticks())
+                if not present and sys.platform == "win32":
+                    present = windows_stick_present()[0]
+            except Exception as exc:
+                self._status_queue.put(f"Rilevamento ANT+: {exc}")
+                self._ui_queue.put(lambda: setattr(self, "_ant_polling", False))
+            else:
+                self._ui_queue.put(lambda: self._after_ant_presence(present))
+
+        threading.Thread(target=worker, daemon=True, name="ant-poll").start()
+
+    def _after_ant_presence(self, present: bool) -> None:
+        self._ant_polling = False
+        if self._busy or self._recording or present == self._last_stick_present:
+            return
+        self._last_stick_present = present
+        if not present:
+            self._stick_ready = False
+            self._update_start_enabled()
+        else:
+            self._ant_probing = True
+            self._update_start_enabled()
+            self._bootstrap_drivers_async()
+
+    def _poll_ble_presence(self) -> None:
+        self._ble_poll_tick += 1
+        if not self.var_ble.get():
+            if self._ble_ready:
+                self._ble_ready = False
+                self._update_start_enabled()
+        elif self._ble_poll_tick % 6 == 1:
+            def ble_worker() -> None:
+                try:
+                    from .ble_wattbike import bleak_available, discover_wattbikes_sync
+
+                    if not bleak_available():
+                        return
+                    found = discover_wattbikes_sync(timeout_s=2.0)
+
+                    def apply_ble() -> None:
+                        if self._busy or self._recording or not self.var_ble.get():
+                            return
+                        self._ble_ready = bool(found)
+                        self._update_start_enabled()
+                        if found and not self.lbl_detected.cget("text"):
+                            self.lbl_detected.configure(text=f"BLE: {found[0].name}")
+
+                    self._ui_queue.put(apply_ble)
+                except Exception:
+                    pass
+
+            threading.Thread(target=ble_worker, daemon=True, name="ble-poll").start()
 
     def _after_driver_install(self, result: Any, open_zadig_fallback: Any, *, silent: bool = False) -> None:
         self._busy = False

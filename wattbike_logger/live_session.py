@@ -25,7 +25,7 @@ from .recorder import (
 
 class LiveSession:
     """
-    Apre la chiavetta durante il countdown, poi abilita la cattura su 'VIA!'.
+    Prepara le radio prima del via, poi abilita la cattura su richiesta.
     thread-safe verso la UI tramite on_row.
     """
 
@@ -62,6 +62,12 @@ class LiveSession:
         self._ble = None
         self._last_ant_key: tuple[Any, ...] | None = None
         self._recent_emitted: list[dict[str, Any]] = []
+        self._last_signal: float | None = None
+
+    @property
+    def signal_age(self) -> float:
+        with self._lock:
+            return float("inf") if self._last_signal is None else time.monotonic() - self._last_signal
 
     def _notify_device(self, device_id: int, device_type: int | None) -> None:
         if self.found_device_id is None:
@@ -73,11 +79,18 @@ class LiveSession:
         if self.on_status:
             self.on_status(msg)
 
-    def _emit_row(self, row: dict[str, Any]) -> None:
+    def _mark_signal(self) -> None:
+        with self._lock:
+            self._last_signal = time.monotonic()
+
+    def _emit_row(self, row: dict[str, Any], *, origin: float | None = None) -> None:
         if not row_has_metrics(row):
             return
 
         with self._lock:
+            self._last_signal = time.monotonic()
+            if origin is not None and origin != self._started_at:
+                return
             if not self.capturing or row.get("elapsed_s", 0) < 0:
                 return
             # 1) Dedup solo ritrasmissioni ANT identiche (stesso event_count + raw).
@@ -159,6 +172,7 @@ class LiveSession:
             device_id=self.device_id,
             on_row=self._emit_row,
             on_status=self._status,
+            on_signal=self._mark_signal,
         )
         self._ble = ble
         ble.start()
@@ -195,6 +209,8 @@ class LiveSession:
                 self._stop_radios()
             self._stop_requested.clear()
             self.found_device_id = None
+            with self._lock:
+                self._last_signal = None
             self._error = None
             try:
                 self._open_radios()
@@ -295,13 +311,14 @@ class LiveSession:
                     f"Segnale: device_id={device_id} ({_device_type_name(device_type)})"
                 )
             self._notify_device(device_id, device_type)
+            origin = self._started_at
             row = make_row(
                 device_id=device_id,
                 raw=data,
-                started_at=self._started_at,
+                started_at=origin,
                 device_type=device_type,
             )
-            self._emit_row(row)
+            self._emit_row(row, origin=origin)
 
         channel.on_broadcast_data = on_data
         channel.on_burst_data = on_data
@@ -332,14 +349,15 @@ class LiveSession:
                 avg = meter.data["power"].average_power
                 if avg:
                     decoded["average_power_w"] = avg
+            origin = self._started_at
             row = make_row(
                 device_id=meter.device_id,
                 raw=data,
-                started_at=self._started_at,
+                started_at=origin,
                 decoded=decoded,
                 device_type=DeviceType.PowerMeter.value,
             )
-            self._emit_row(row)
+            self._emit_row(row, origin=origin)
 
         meter.on_found = on_found
         meter.on_data = on_data_with_raw
@@ -361,8 +379,8 @@ class LiveSession:
         self._worker = threading.Thread(target=run, daemon=True, name="ant-live")
         self._worker.start()
 
-    def begin_capture(self) -> None:
-        """VIA!: azzera buffer e inizia a salvare pacchetti."""
+    def begin_capture(self) -> float:
+        """Abilita la cattura e restituisce l'origine monotona per il timer."""
         with self._lifecycle:
             if not self.is_ready:
                 raise RuntimeError(self.last_error or "Radio non pronta")
@@ -371,10 +389,16 @@ class LiveSession:
                 self._last_ant_key = None
                 self._recent_emitted.clear()
                 self._started_at = time.time()
+                started_mono = time.monotonic()
+                if self._ble is not None:
+                    self._ble.begin_capture(self._started_at)
                 self.capturing = True
-            if self._ble is not None:
-                self._ble.begin_capture(self._started_at)
             self._status("Registrazione in corso...")
+            return started_mono
+
+    def snapshot_rows(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(row) for row in self.rows]
 
     def stop(self) -> list[dict[str, Any]]:
         """Ferma ANT+/BLE e restituisce le righe catturate."""

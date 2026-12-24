@@ -53,7 +53,7 @@ Le regole udev ANT+ vengono installate col pacchetto (eventualmente esci/rientra
 1. Installa l’app  
 2. Collega la chiavetta USB ANT+  
 3. L’app la rileva e abilita **Start** (all’avvio prepara i driver da sola; su Windows può chiedere admin **una volta**)  
-4. Premi Start → countdown → pedala  
+4. Premi **Avvia test** e pedala piano per far rilevare il segnale. In Picco Singolo, attendi il countdown; in Picco Multiplo, l’allenatore preme **VIA!** quando l’atleta è pronto.
 
 Se qualcosa resta bloccato: pulsante **Driver** in alto a destra.
 
@@ -101,7 +101,7 @@ python -m wattbike_logger
 ```
 
 1. Device ID (es. `54434`, oppure `0` = qualsiasi)
-2. **Start** → countdown **3 · 2 · 1 · VIA!** (apre la chiavetta)
+2. **Avvia test** → attendi il segnale Wattbike. In **Picco Singolo** segui il countdown **3 · 2 · 1 · VIA!**; in **Picco Multiplo** l’allenatore preme **VIA!**.
 3. Pedala — metriche e grafici live
 4. **Stop** → scegli dove salvare Excel/CSV
 

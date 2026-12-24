@@ -291,7 +291,9 @@ class BleWattbikeSession:
         on_row: RowFn | None = None,
         on_status: StatusFn | None = None,
         include_proprietary: bool = False,
+        on_signal: Callable[[], None] | None = None,
     ):
+        self.on_signal = on_signal
         self.address = address
         self.name_substr = name_substr
         self.device_id = device_id
@@ -436,6 +438,8 @@ class BleWattbikeSession:
                 self._last_cadence = cad
 
         def on_cpm(_handle: int, data: bytearray) -> None:
+            if self.on_signal and len(data) >= 4:
+                self.on_signal()
             with self._lock:
                 if not self.capturing:
                     return
